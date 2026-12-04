@@ -68,3 +68,15 @@ def test_no_variables_differing_only_in_case():
     for m in re.findall(r"\$(?:script:)?([A-Za-z_]\w*)", code):
         names[m.lower()].add(m)
     assert {k: v for k, v in names.items() if len(v) > 1} == {}
+
+
+def test_hoparlor_degerleri_ps1_python_ile_ayni():
+    """Hoparlör değerleri (W/Ω/Hz) iki uygulamada aynı sınırlar ve aynı RMS → en çok yükseltme kuralıyla."""
+    from reels import hoparlor as h
+    text = (APP / "HoparlorSesAyari.ps1").read_text(encoding="utf-8-sig")
+    for k, (lo, hi) in h.SPEC_KEYS.items():
+        assert re.search(rf"{k}\s+= @\{{ ad = '[^']*';\s+birim = '[^']*';\s+hi = {hi} }}", text), k
+    rules = re.findall(r"if \(\$rms -lt (\d+)\) \{ return ([\d.]+) \}", text)
+    for lim, val in rules:
+        assert h.rms_max(float(lim) - 0.5) == float(val), (lim, val)
+    assert h.rms_max(150) == 10 and "Show-Spec" in text and "Get-Limits $sp" in text

@@ -42,7 +42,7 @@
   .eq .v { color: var(--acc); font-variant-numeric: tabular-nums; }
   @media (max-width: 600px) { .sl { grid-template-columns: 100px 1fr 64px; } .eq { gap: 2px; } .eq input[type=range] { width: 20px; } .eq input.num { font-size: 10px; padding: 4px 0; } .eq div { font-size: 10px; } }
   canvas { width: 100%; height: 170px; display: block; background: #0e1424; border-radius: 10px; }
-  select, input[type=text] { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: #0e1424; color: var(--ink); font: inherit; }
+  select, input[type=text], #spec input { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: #0e1424; color: var(--ink); font: inherit; }
   .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
   ul { margin: 6px 0 0 18px; padding: 0; } li { margin: 4px 0; }
   pre { white-space: pre-wrap; font-size: 12px; background: #0e1424; padding: 10px; border-radius: 10px; max-height: 240px; overflow: auto; }
@@ -135,6 +135,10 @@
       <span style="flex:1"></span>
       <button class="ghost" id="spDel">Sil</button>
     </div>
+    <h2 style="margin-top:14px">Hoparlör değerleri</h2>
+    <div class="muted">Hoparlörün etiketinde ya da kılavuzunda yazan değerler (ör. Sony SA-TS111). Boş bırakılan değer için türün varsayılanı kullanılır.</div>
+    <div class="row" id="spec" style="margin-top:8px"></div>
+    <div class="muted" id="specMsg" style="margin-top:6px"></div>
     <div class="muted" style="margin-top:6px">Birden çok hoparlörün varsa her birine Windows çıkışını seç: hangisinden ses çıkıyorsa onun ayarı çalışır.</div>
     <ul class="muted" id="tips"></ul>
   </div>
@@ -222,7 +226,26 @@ function render() {
   $("spName").value = SP.ad;
   $("spKind").replaceChildren(...INFO.kinds.map((x) => el("option", { value: x.id, textContent: x.ad, selected: x.id === SP.kind })));
   fillDevs();
+  renderSpec();
   $("tips").replaceChildren(...(INFO.tips[SP.kind] || []).map((t) => el("li", { textContent: t })));
+}
+
+const SPEC = [["rms", "RMS güç", "W", 1], ["ohm", "Empedans", "Ω", 1], ["fmin", "En düşük frekans", "Hz", 1], ["fmax", "En yüksek frekans", "Hz", 100]];
+function renderSpec() {
+  const v = SP.spec || {};
+  $("spec").replaceChildren(...SPEC.map(([key, ad, birim, step]) => {
+    const inp = el("input", { type: "number", min: 0, step, value: v[key] || "", placeholder: "—", style: "width:90px" });
+    inp.onchange = () => send({ speaker: SP.id, spec: { [key]: inp.value === "" ? 0 : Number(inp.value) } }, true);
+    return el("label", { className: "muted" }, [ad + " ", inp, " " + birim]);
+  }));
+  specMsg();
+}
+function specMsg() {
+  const L = AN && AN.limits;
+  if (!L) { $("specMsg").textContent = ""; return; }
+  $("specMsg").textContent = "Koruma: " + (L.hp ? L.hp + " Hz altı kesilir" : "alçak kesim yok") + " · en çok +" + L.max + " dB yükseltme"
+    + (L.top ? " · " + L.top + " Hz üstü yükseltilmez" : "")
+    + ((SP.spec || {}).ohm ? " · " + SP.spec.ohm + " Ω: amfinin çıkışı bu empedansı desteklemeli" : "");
 }
 
 function fillDevs() {
@@ -265,7 +288,7 @@ async function send(body, rerender) {
     const r = await post("/api/hoparlor/update", body);
     ST = r.state; AN = r.analysis;
     if (rerender) render();
-    draw(); showApply(r.apply); tryUpdate();
+    specMsg(); draw(); showApply(r.apply); tryUpdate();
   } catch (e) { $("status").className = "bad"; $("status").textContent = e.message; }
 }
 function schedule() { clearTimeout(timer); timer = setTimeout(() => send({ speaker: SP.id, settings: SP.settings }, false), 250); }

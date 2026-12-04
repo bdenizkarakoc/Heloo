@@ -65,6 +65,7 @@ $Kinds = [ordered]@{
   soundbar  = @{ ad = 'Soundbar';                        hp = 45;  max = 9;  k51 = $false; oneri = 'genel' }
   bluetooth = @{ ad = 'Taşınabilir Bluetooth hoparlör';  hp = 70;  max = 8;  k51 = $false; oneri = 'genel' }
   laptop    = @{ ad = 'Dizüstü dahili hoparlör';         hp = 150; max = 6;  k51 = $false; oneri = 'netlik' }
+  uydu      = @{ ad = 'Surround / uydu hoparlör (pasif)'; hp = 90;  max = 8;  k51 = $false; oneri = 'genel' }
   kulaklik  = @{ ad = 'Kulaklık';                        hp = 0;   max = 10; k51 = $false; oneri = 'referans' }
 }
 
@@ -105,7 +106,43 @@ function New-Settings([string]$preset = 'duz') {
 }
 
 function New-Speaker([string]$id, [string]$ad, [string]$kind) {
-  [pscustomobject]@{ id = $id; ad = $ad; kind = $kind; device = ''; device_ad = ''; settings = (New-Settings $Kinds[$kind].oneri) }   # türüne önerilen ayarla başlar
+  [pscustomobject]@{ id = $id; ad = $ad; kind = $kind; device = ''; device_ad = ''; spec = (Repair-Spec $null); settings = (New-Settings $Kinds[$kind].oneri) }   # türüne önerilen ayarla başlar
+}
+
+# Hoparlör değerleri (etiket/kılavuz): RMS güç W, empedans Ω, frekans aralığı Hz. 0 = türün varsayılanı.
+$SpecKeys = [ordered]@{
+  rms  = @{ ad = 'RMS güç';           birim = 'W';  hi = 2000 }
+  ohm  = @{ ad = 'Empedans';          birim = 'Ω';  hi = 32 }
+  fmin = @{ ad = 'En düşük frekans';  birim = 'Hz'; hi = 300 }
+  fmax = @{ ad = 'En yüksek frekans'; birim = 'Hz'; hi = 40000 }
+}
+
+function Repair-Spec($v) {
+  $o = [ordered]@{}
+  foreach ($k in $SpecKeys.Keys) {
+    $x = 0.0
+    if ($null -ne $v -and $v.PSObject.Properties[$k]) { try { $x = [double]$v.$k } catch { $x = 0.0 } }
+    if ([double]::IsNaN($x) -or [double]::IsInfinity($x)) { $x = 0.0 }
+    $o[$k] = [math]::Round([math]::Min($SpecKeys[$k].hi, [math]::Max(0, $x)), 1)
+  }
+  if ($o.fmax -and $o.fmax -lt 1000) { $o.fmax = $(if ($o.fmax -le 40) { $o.fmax * 1000 } else { 0.0 }) }   # kHz yazılmış
+  [pscustomobject]$o
+}
+
+# RMS güce göre güvenli en çok yükseltme (dB)
+function Get-RmsMax([double]$rms) {
+  if ($rms -le 0) { return 10.0 }
+  if ($rms -lt 10) { return 5.0 }; if ($rms -lt 25) { return 7.0 }; if ($rms -lt 50) { return 8.0 }; if ($rms -lt 100) { return 9.0 }
+  10.0
+}
+
+# Etkin koruma: hp (alçak kesim Hz), max (en çok dB), top (bu frekansın üstü yükseltilmez; 0 = yok)
+function Get-Limits($sp) {
+  $k = $Kinds[[string]$sp.kind]; $v = Repair-Spec $sp.spec
+  $hp = [double]$k.hp
+  if ($v.fmin) { $hp = $(if ($k.hp) { [math]::Round($v.fmin * 0.9, [MidpointRounding]::ToEven) } else { 0.0 }) }
+  $top = $(if ($v.fmax -and $v.fmax -lt 18000) { [double]$v.fmax } else { 0.0 })
+  @{ hp = $hp; max = [math]::Min([double]$k.max, (Get-RmsMax $v.rms)); top = $top }
 }
 
 function Clamp([double]$v, [double]$lo = -12, [double]$hi = $Limit) { [math]::Round([math]::Min($hi, [math]::Max($lo, $v)), 1) }
@@ -132,6 +169,7 @@ function Read-State {
       if ($st.speakers) {
         $st.speakers = @($st.speakers | ForEach-Object {
             if (-not $Kinds.Contains([string]$_.kind)) { $_.kind = 'masaustu' }
+            $_ | Add-Member -NotePropertyName spec -NotePropertyValue (Repair-Spec $_.spec) -Force
             $_.settings = Repair-Settings $_.settings; $_ })
         if (-not $st.PSObject.Properties['custom']) { $st | Add-Member -NotePropertyName custom -NotePropertyValue @() }
         $st.custom = @($st.custom | Where-Object { $_ -and $_.id -and $_.ad } | ForEach-Object { $_.settings = Repair-Settings $_.settings; $_ })
@@ -154,11 +192,11 @@ function Get-Active($st) {
 
 # ------------------------------------------------------------------ süzgeçler
 # 10 bant Equalizer APO GraphicEQ ile uygulanır: pürüzsüz eğri, bantlar arasında dalgalanma yok.
-function Get-Graphic($s, [string]$kind) {
-  $k = $Kinds[$kind]
+function Get-Graphic($s, $k) {
   for ($i = 0; $i -lt $Bands.Count; $i++) {
     $g = [math]::Min([double]$s.bands[$i], [double]$k.max)
     if ($k.hp -and $Bands[$i] -lt $k.hp * 1.3) { $g = [math]::Min($g, 0) }   # çalamadığı bas yükseltilmez
+    if ($k.top -and $Bands[$i] -gt $k.top) { $g = [math]::Min($g, 0) }       # çalamadığı tiz yükseltilmez
     , @([double]$Bands[$i], $g)
   }
 }
@@ -176,13 +214,14 @@ function Get-GraphicDb($pts, [double]$f) {
   0.0
 }
 
-function Get-Filters($s, [string]$kind) {
-  $k = $Kinds[$kind]; $mx = [double]$k.max
+function Get-Filters($s, $k) {
+  $mx = [double]$k.max
   $out = New-Object System.Collections.ArrayList
   if ($k.hp) { [void]$out.Add(@('HP', [double]$k.hp, 0.0, 0.71)) }
   foreach ($x in $Simple) {
     $g = [math]::Min([double]$s.($x.k), $mx)
     if ($x.k -eq 'bas' -and $k.hp -ge 100) { $g = [math]::Min($g, 3) }
+    if ($x.k -eq 'tiz' -and $k.top -and $k.top -lt 12000) { $g = [math]::Min($g, 3) }
     if ($g -ne 0) { [void]$out.Add(@($x.t, [double]$x.f, $g, [double]$x.q)) }
   }
   , $out
@@ -222,8 +261,9 @@ function Get-Curve($flt) {
 
 function Get-Analysis($sp) {
   $s = $sp.settings; $k = $Kinds[$sp.kind]
-  $flt = Get-Filters $s $sp.kind
-  $geq = @(Get-Graphic $s $sp.kind)
+  $lim = Get-Limits $sp
+  $flt = Get-Filters $s $lim
+  $geq = @(Get-Graphic $s $lim)
   $bq = if ($flt.Count) { @(Get-Curve $flt) } else { @($CurveFreqs | ForEach-Object { 0.0 }) }
   $curve = @(for ($i = 0; $i -lt $CurveFreqs.Count; $i++) { $bq[$i] + (Get-GraphicDb $geq $CurveFreqs[$i]) })
   $peak = [math]::Max(0, ($curve[3..($curve.Count - 1)] | Measure-Object -Maximum).Maximum)
@@ -243,6 +283,9 @@ function Get-Block($sp) {
   $l = New-Object System.Collections.ArrayList
   $title = "# $($sp.ad) ($($k.ad))"; if ($sp.device_ad) { $title += " - $($sp.device_ad)" }
   [void]$l.Add($title)
+  $v = Repair-Spec $sp.spec
+  $vals = @($SpecKeys.Keys | Where-Object { $v.$_ } | ForEach-Object { "$_ $(N $v.$_ '0.#')" })
+  if ($vals.Count) { [void]$l.Add('# Değerler: ' + ($vals -join ', ')) }
   [void]$l.Add($(if ($sp.device) { "Device: $($sp.device)" } else { 'Device: all' }))
   if (-not $sp.settings.acik) { [void]$l.Add('# kapalı (düz ses)'); return ($l -join "`r`n") }
   $an = Get-Analysis $sp
@@ -390,7 +433,9 @@ $form.Controls.AddRange(@($cbSpk, $btnAdd, $btnDel, $chkOn, $btnApo))
 $form.Controls.Add((L 'Tür:' 16 72 40))
 $cbKind = New-Object Windows.Forms.ComboBox -Property @{ Left = 56; Top = 69; Width = 220; DropDownStyle = 'DropDownList' }
 $form.Controls.Add((L 'Windows çıkışı:' 290 72 100))
-$cbDev = New-Object Windows.Forms.ComboBox -Property @{ Left = 392; Top = 69; Width = 420; DropDownStyle = 'DropDownList' }
+$cbDev = New-Object Windows.Forms.ComboBox -Property @{ Left = 392; Top = 69; Width = 296; DropDownStyle = 'DropDownList' }
+$btnSpec = New-Object Windows.Forms.Button -Property @{ Left = 694; Top = 68; Width = 120; Height = 28; Text = 'Değerler (W/Hz)'; FlatStyle = 'Flat'; ForeColor = $Renk.acc }
+$form.Controls.Add($btnSpec)
 $btnDev = New-Object Windows.Forms.Button -Property @{ Left = 820; Top = 68; Width = 150; Height = 28; Text = 'Çıkışları yenile'; FlatStyle = 'Flat'; ForeColor = $Renk.ink }
 $form.Controls.AddRange(@($cbKind, $cbDev, $btnDev))
 foreach ($k in $Kinds.Keys) { [void]$cbKind.Items.Add($Kinds[$k].ad) }
@@ -610,6 +655,7 @@ function Load-UI {
   $lbl51.Text = $(if ($k.k51) { '5.1 kanal düzeyleri (Windows: 5.1 Surround yapılandır)' } else { '5.1 kanal düzeyleri yalnızca 5.1 hoparlörde' })
   for ($i = 0; $i -lt $Bands.Count; $i++) { $bandTracks[$i].Value = [int][math]::Round([double]$s.bands[$i] * 2); Set-Num $bandNums[$i] ([double]$s.bands[$i]) }
   Show-Presets; Show-Power; Fill-Devices
+  $tips.SetToolTip($btnSpec, (Get-LimitText $sp))
   $script:loading = $false
 }
 
@@ -657,6 +703,41 @@ $btnAdd.Add_Click({
     $script:st.active = $id; Load-UI; Request-Apply
     $status.Text = 'Eklendi: türünü ve Windows çıkışını seç.'; $status.ForeColor = $Renk.ok
   })
+# Hoparlör değerleri penceresi: RMS W, Ω, en düşük/en yüksek frekans → koruma
+function Get-LimitText($sp) {
+  $lim = Get-Limits $sp; $v = Repair-Spec $sp.spec
+  $t = 'Koruma: ' + $(if ($lim.hp) { "$(N $lim.hp '0') Hz altı kesilir" } else { 'alçak kesim yok' }) + " · en çok +$(N $lim.max '0.#') dB yükseltme"
+  if ($lim.top) { $t += " · $(N $lim.top '0') Hz üstü yükseltilmez" }
+  if ($v.ohm) { $t += " · $(N $v.ohm '0.#') Ω: amfi bu empedansı desteklemeli" }
+  $t
+}
+function Show-Spec {
+  $sp = Get-Active $script:st; $v = Repair-Spec $sp.spec
+  $dlg = New-Object Windows.Forms.Form -Property @{ Text = "Hoparlör değerleri - $($sp.ad)"; Width = 470; Height = 330; StartPosition = 'CenterParent'
+    FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; BackColor = $Renk.bg; ForeColor = $Renk.ink; Font = $Font }
+  $dlg.Controls.Add((L 'Etiketinde ya da kılavuzunda yazan değerleri gir (ör. Sony SA-TS111). Bilmediğini 0 bırak: türün varsayılanı kullanılır.' 16 12 430 $null $Renk.muted))
+  $dlg.Controls[0].Height = 40
+  $boxes = @{}; $y = 60
+  foreach ($key in $SpecKeys.Keys) {
+    $d = $SpecKeys[$key]
+    $dlg.Controls.Add((L $d.ad 16 ($y + 3) 160))
+    $nb = New-Object Windows.Forms.NumericUpDown -Property @{ Left = 180; Top = $y; Width = 110; Minimum = 0; Maximum = $d.hi; DecimalPlaces = 1
+      Increment = $(if ($key -eq 'fmax') { 100 } else { 1 }) }
+    $nb.Value = [decimal][double]$v.$key   # Maximum'dan sonra
+    $dlg.Controls.Add($nb); $dlg.Controls.Add((L $d.birim 296 ($y + 3) 40)); $boxes[$key] = $nb; $y += 34
+  }
+  $lim = L (Get-LimitText $sp) 16 ($y + 4) 430 $null $Renk.acc; $lim.Height = 40; $dlg.Controls.Add($lim)
+  $ok = New-Object Windows.Forms.Button -Property @{ Left = 250; Top = $y + 50; Width = 90; Height = 28; Text = 'Kaydet'; DialogResult = 'OK'; FlatStyle = 'Flat' }
+  $no = New-Object Windows.Forms.Button -Property @{ Left = 350; Top = $y + 50; Width = 90; Height = 28; Text = 'Vazgeç'; DialogResult = 'Cancel'; FlatStyle = 'Flat' }
+  $dlg.Controls.AddRange(@($ok, $no)); $dlg.AcceptButton = $ok; $dlg.CancelButton = $no
+  if ($dlg.ShowDialog($form) -ne 'OK') { return }
+  $o = [ordered]@{}; foreach ($key in $SpecKeys.Keys) { $o[$key] = [double]$boxes[$key].Value }
+  $sp | Add-Member -NotePropertyName spec -NotePropertyValue (Repair-Spec ([pscustomobject]$o)) -Force
+  Load-UI; Request-Apply
+  $status.Text = Get-LimitText $sp; $status.ForeColor = $Renk.ok
+}
+$btnSpec.Add_Click({ Show-Spec })
+
 $btnDel.Add_Click({
     if (@($script:st.speakers).Count -lt 2) { return }
     $sp = Get-Active $script:st

@@ -84,8 +84,21 @@ KINDS: dict[str, dict] = {
     "soundbar":  {"ad": "Soundbar", "hp": 45, "max": 9, "kanal": "2.1", "oneri": "genel"},
     "bluetooth": {"ad": "Taşınabilir Bluetooth hoparlör", "hp": 70, "max": 8, "kanal": "2.0", "oneri": "genel"},
     "laptop":    {"ad": "Dizüstü dahili hoparlör", "hp": 150, "max": 6, "kanal": "2.0", "oneri": "netlik"},
+    "uydu":      {"ad": "Surround / uydu hoparlör (pasif)", "hp": 90, "max": 8, "kanal": "2.0", "oneri": "genel"},
     "kulaklik":  {"ad": "Kulaklık", "hp": 0, "max": 10, "kanal": "2.0", "oneri": "referans"},
 }
+
+# Hoparlör değerleri (etiket/kılavuz): RMS güç (W), empedans (Ω), frekans aralığı (Hz). Boş (0) = türün varsayılanı.
+# En düşük frekansın biraz altı koruma kesimi olur; düşük RMS güçte en çok yükseltme azalır (bobini korur);
+# en yüksek frekansın üstündeki bantlar yükseltilmez.
+SPEC_KEYS = {"rms": (0, 2000), "ohm": (0, 32), "fmin": (0, 300), "fmax": (0, 40000)}
+
+
+def rms_max(rms: float) -> float:
+    """RMS güce göre güvenli en çok yükseltme (dB)."""
+    if rms <= 0:
+        return 10.0
+    return 5.0 if rms < 10 else 7.0 if rms < 25 else 8.0 if rms < 50 else 9.0 if rms < 100 else 10.0
 
 TIPS = {
     "z607": [
@@ -177,14 +190,15 @@ def _slug(text: str) -> str:
     return "-".join(p for p in s.split("-") if p)[:40] or "hoparlor"
 
 
-def add_speaker(st: dict, ad: str, kind: str = "masaustu", device: str = "", device_ad: str = "") -> dict:
+def add_speaker(st: dict, ad: str, kind: str = "masaustu", device: str = "", device_ad: str = "",
+                spec: dict | None = None) -> dict:
     ad = (ad or "").strip()[:60] or KINDS.get(kind, KINDS["masaustu"])["ad"]
     base, n, ids = _slug(ad), 2, {sp["id"] for sp in st["speakers"]}
     sid = base
     while sid in ids:
         sid, n = f"{base}-{n}", n + 1
     sp = {"id": sid, "ad": ad, "kind": kind if kind in KINDS else "masaustu", "device": _guid(device),
-          "device_ad": (device_ad or "")[:120],
+          "device_ad": (device_ad or "")[:120], "spec": clean_spec(spec),
           "settings": default_settings(KINDS.get(kind, KINDS["masaustu"])["oneri"])}   # türüne önerilen ayarla başlar
     st["speakers"].append(sp)
     st["active"] = sid
@@ -205,16 +219,42 @@ def _guid(s: str) -> str:
     return g if len(g) == 38 and all(c in "0123456789abcdefABCDEF-{}" for c in g) else ""
 
 
-# ---------------------------------------------------------------- süzgeçler
-def graphic(settings: dict, kind: str) -> list[tuple[float, float]]:
-    """10 bant (frekans, dB) — Equalizer APO GraphicEQ ile pürüzsüz uygulanır (tepe süzgeçlerinin dalgalanması yok).
-    Hoparlörün çalamadığı derin bantlar koruma için 0'ın üstüne çıkmaz."""
+def clean_spec(spec: dict | None) -> dict:
+    spec = spec if isinstance(spec, dict) else {}
+    out = {}
+    for k, (lo, hi) in SPEC_KEYS.items():
+        try:
+            x = float(spec.get(k) or 0)
+        except (TypeError, ValueError):
+            x = 0.0
+        out[k] = round(min(hi, max(lo, x)), 1) if math.isfinite(x) else 0.0
+    if out["fmax"] and out["fmax"] < 1000:      # en yüksek frekans 1 kHz altı olamaz (yanlış birim: kHz yazılmış)
+        out["fmax"] = round(out["fmax"] * 1000, 1) if out["fmax"] <= 40 else 0.0
+    return out
+
+
+def limits(kind: str, spec: dict | None = None) -> dict:
+    """Etkin koruma: hp (alçak kesim Hz), max (en çok dB), top (bu frekansın üstü yükseltilmez; 0 = yok)."""
     k = KINDS.get(kind, KINDS["masaustu"])
+    sp = clean_spec(spec)
+    hp = float(k["hp"])
+    if sp["fmin"]:
+        hp = round(sp["fmin"] * 0.9) if k["hp"] else 0.0   # kulaklıkta kesim yok
+    mx = min(float(k["max"]), rms_max(sp["rms"]))
+    top = sp["fmax"] if sp["fmax"] and sp["fmax"] < 18000 else 0.0
+    return {"hp": hp, "max": mx, "top": top}
+
+
+# ---------------------------------------------------------------- süzgeçler
+def graphic(settings: dict, kind: str, spec: dict | None = None) -> list[tuple[float, float]]:
+    """10 bant (frekans, dB) — Equalizer APO GraphicEQ ile pürüzsüz uygulanır (tepe süzgeçlerinin dalgalanması yok).
+    Hoparlörün çalamadığı derin/yüksek bantlar koruma için 0'ın üstüne çıkmaz."""
+    k = limits(kind, spec)
     s = clean_settings(settings)
     out = []
     for f, g in zip(BANDS, s["bands"]):
-        g = min(g, float(k["max"]))
-        if k["hp"] and f < k["hp"] * 1.3:
+        g = min(g, k["max"])
+        if (k["hp"] and f < k["hp"] * 1.3) or (k["top"] and f > k["top"]):
             g = min(g, 0.0)
         out.append((float(f), g))
     return out
@@ -235,17 +275,19 @@ def graphic_response(pts: list[tuple[float, float]], freqs: list[float]) -> list
     return out
 
 
-def filters(settings: dict, kind: str) -> list[tuple[str, float, float, float]]:
+def filters(settings: dict, kind: str, spec: dict | None = None) -> list[tuple[str, float, float, float]]:
     """Ekolayzır dışındaki süzgeçler (tür, frekans, kazanç dB, Q): koruma alçak kesimi + Bas/Orta/Vokal/Tiz."""
-    k = KINDS.get(kind, KINDS["masaustu"])
+    k = limits(kind, spec)
     s = clean_settings(settings)
-    mx = float(k["max"])
+    mx = k["max"]
     out: list[tuple[str, float, float, float]] = []
     if k["hp"]:
-        out.append(("HP", float(k["hp"]), 0.0, 0.71))
+        out.append(("HP", k["hp"], 0.0, 0.71))
     for key, (typ, f, q) in SIMPLE.items():
         g = min(s[key], mx)
         if key == "bas" and k["hp"] >= 100:
+            g = min(g, 3.0)
+        if key == "tiz" and k["top"] and k["top"] < 12000:
             g = min(g, 3.0)
         if g:
             out.append((typ, f, g, q))
@@ -286,10 +328,10 @@ def curve_freqs(n: int = 120) -> list[float]:
     return [20 * (1000 ** (i / (n - 1))) for i in range(n)]   # 20 Hz – 20 kHz, logaritmik
 
 
-def analyse(settings: dict, kind: str) -> dict:
+def analyse(settings: dict, kind: str, spec: dict | None = None) -> dict:
     s = clean_settings(settings)
-    flt = filters(s, kind)
-    geq = graphic(s, kind)
+    flt = filters(s, kind, spec)
+    geq = graphic(s, kind, spec)
     fr = curve_freqs()
     curve = [a + b for a, b in zip(response(flt, fr), graphic_response(geq, fr))]
     peak = max([0.0, *curve[3:]])           # 20-25 Hz zaten kesiliyor
@@ -301,20 +343,23 @@ def analyse(settings: dict, kind: str) -> dict:
     preview = flt + [("PK", f, g, BAND_Q) for f, g in geq if g]   # tarayıcıda deneme için yaklaşık eşdeğer
     return {"filters": flt, "graphic": geq, "preview": preview, "freqs": [round(f, 1) for f in fr],
             "curve": [round(c, 2) for c in curve], "peak": round(peak, 1), "preamp": preamp, "channels": chans,
-            "settings": s}
+            "settings": s, "limits": limits(kind, spec)}
 
 
 # ---------------------------------------------------------------- Equalizer APO
 def block(sp: dict) -> str:
     kind = sp.get("kind", "masaustu")
+    spec = clean_spec(sp.get("spec"))
     lines = [f"# {sp.get('ad', '')} ({KINDS.get(kind, KINDS['masaustu'])['ad']})"
              + (f" — {sp['device_ad']}" if sp.get("device_ad") else "")]
+    if any(spec.values()):
+        lines.append("# Değerler: " + ", ".join(f"{k} {v:g}" for k, v in spec.items() if v))
     lines.append(f"Device: {sp['device']}" if sp.get("device") else "Device: all")
     s = clean_settings(sp.get("settings"))
     if not s["acik"]:
         lines.append("# kapalı (düz ses)")
         return "\n".join(lines)
-    an = analyse(s, kind)
+    an = analyse(s, kind, sp.get("spec"))
     lines.append(f"Preamp: {an['preamp']:.1f} dB")
     if any(g for _, g in an["graphic"]):
         lines.append("GraphicEQ: " + "; ".join(f"{f:g} {g:.1f}" for f, g in an["graphic"]))
@@ -459,13 +504,15 @@ def update(data: dict) -> dict:
         sp["ad"] = str(data["ad"]).strip()[:60]
     if data.get("kind") in KINDS:
         sp["kind"] = data["kind"]
+    if isinstance(data.get("spec"), dict):
+        sp["spec"] = clean_spec({**(sp.get("spec") or {}), **data["spec"]})
     if "device" in data:
         sp["device"] = _guid(str(data.get("device") or ""))
         sp["device_ad"] = str(data.get("device_ad") or "")[:120]
     if data.get("active"):
         st["active"] = find(st, data["active"])["id"]
     save_state(st)
-    res = {"speaker": sp, "analysis": analyse(sp["settings"], sp["kind"]), "state": st}
+    res = {"speaker": sp, "analysis": analyse(sp["settings"], sp["kind"], sp.get("spec")), "state": st}
     if data.get("apply", True):
         res["apply"] = apply(st)
     return res

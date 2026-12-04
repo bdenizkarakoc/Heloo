@@ -864,7 +864,8 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "add":
                     st = hoparlor.load_state()
                     sp = hoparlor.add_speaker(st, str(data.get("ad") or ""), str(data.get("kind") or "masaustu"),
-                                              str(data.get("device") or ""), str(data.get("device_ad") or ""))
+                                              str(data.get("device") or ""), str(data.get("device_ad") or ""),
+                                              data.get("spec") if isinstance(data.get("spec"), dict) else None)
                     hoparlor.save_state(st)
                     return self._json({"speaker": sp, "state": st, "apply": hoparlor.apply(st)})
                 if act == "remove":
