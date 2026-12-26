@@ -333,9 +333,36 @@ class PosterDelegate(QStyledItemDelegate):
         if option.state & QStyle.State_Selected:
             p.setPen(QPen(QColor(theme.ACCENT), 3))
             p.drawPath(_rounded(poster.adjusted(1.5, 1.5, -1.5, -1.5), 9))
-        elif option.state & QStyle.State_MouseOver:
-            p.setPen(QPen(QColor(theme.ACCENT_2), 1.5))
-            p.drawPath(_rounded(poster.adjusted(0.75, 0.75, -0.75, -0.75), 10))
+        if option.state & QStyle.State_MouseOver:
+            # YouTube gibi: üstüne gelince karartma + ortada ▶ (ve kaldığı yer yüzdesi)
+            shade = QLinearGradient(poster.topLeft(), poster.bottomLeft())
+            shade.setColorAt(0, QColor(0, 0, 0, 40))
+            shade.setColorAt(1, QColor(0, 0, 0, 150))
+            p.fillPath(path, shade)
+            r = 22
+            c = poster.center()
+            circle = QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawEllipse(circle)
+            tri = QPainterPath()
+            tri.moveTo(c.x() - 7, c.y() - 11)
+            tri.lineTo(c.x() + 12, c.y())
+            tri.lineTo(c.x() - 7, c.y() + 11)
+            tri.closeSubpath()
+            p.fillPath(tri, QColor(255, 255, 255, 235))
+            if frac:
+                small = QFont(option.font)
+                small.setPointSizeF(option.font.pointSizeF() * 0.85)
+                small.setBold(True)
+                p.setFont(small)
+                p.setPen(QColor(255, 255, 255, 230))
+                p.drawText(QRectF(poster.left(), c.y() + r + 4, poster.width(), 18), Qt.AlignCenter,
+                           f"Devam · %{int(min(1.0, frac) * 100)}")
+            if not option.state & QStyle.State_Selected:
+                p.setPen(QPen(QColor(theme.ACCENT_2), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(_rounded(poster.adjusted(0.75, 0.75, -0.75, -0.75), 10))
         title_font = QFont(option.font)
         title_font.setBold(True)
         title_font.setPointSizeF(option.font.pointSizeF() * 0.92)

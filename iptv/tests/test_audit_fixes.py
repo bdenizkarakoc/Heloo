@@ -190,3 +190,40 @@ def test_next_episode_countdown_and_cancel(app, tmp_path):
     finally:
         win.engine = None
         win.close()
+
+
+def test_continue_watching_category_and_hover(app, tmp_path):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QStyle
+    from helootv.ui import main_window as mw
+    store, sid = _m3u(tmp_path, '#EXTINF:-1 group-title="Film",Film A\nhttp://h/movie/u/p/1.mp4\n'
+                                '#EXTINF:-1 group-title="Film",Film B\nhttp://h/movie/u/p/2.mp4\n')
+    movies = store.items("movie")
+    assert len(movies) == 2
+    a = next(m for m in movies if m.name == "Film A")
+    store.save_progress(a.key, a.name, "", 600, 5400)
+    win = mw.MainWindow(store, settings_mod.merged_defaults(), headless=True)
+    try:
+        page = win.movies_page
+        page.reload()
+        keys = [r["key"] for r in page.cat_model.rows]
+        assert keys[0] == "continue"                                   # YouTube: "İzlemeye devam et" en üstte
+        assert [i.name for i in page.fetch_items("continue", "")] == ["Film A"]
+        page.after_items()
+        assert abs(page.model.progress[a.key] - 600 / 5400) < 1e-6
+        # afiş üstüne gelince ▶ çizimi hatasız
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        page.model.set_items(movies) if hasattr(page.model, "set_items") else None
+        img = QImage(200, 300, QImage.Format_ARGB32)
+        p = QPainter(img)
+        opt = QStyleOptionViewItem()
+        opt.rect = img.rect()
+        opt.state = QStyle.State_MouseOver
+        idx = page.model.index(0)
+        if idx.isValid():
+            page.view.itemDelegate().paint(p, opt, idx)
+        p.end()
+    finally:
+        win.engine = None
+        win.close()

@@ -110,6 +110,8 @@ class _BrowserBase(QWidget):
             return st.favorites(self.kind, hide)
         if key == "all":
             return st.items(self.kind, hide_adult=hide)
+        if key == "continue" and hasattr(self, "_continue_items"):
+            return self._continue_items()
         return st.items(self.kind, cat_key=key, hide_adult=hide)
 
     def load_items(self) -> None:
@@ -489,9 +491,33 @@ class _PosterBrowser(_BrowserBase):
             lambda cur, _p: cur.isValid() and self.on_item_selected(cur.data(ItemRole)))
         ctx.images.loaded.connect(lambda _u: self.view.viewport().update())
 
+    def _continue_items(self) -> list[Item]:
+        """YouTube'daki "İzlemeye devam et": yarım kalan filmler / izlenmekte olan diziler (en yenisi başta)."""
+        st = self.ctx.store
+        out, seen = [], set()
+        hide = self.ctx.hide_adult()
+        for h in st.continue_watching(limit=60) + (st.history(("episode",), limit=200) if self.kind == "series" else []):
+            if self.kind == "movie" and h["kind"] == "movie":
+                key = (h["source_id"], "movie", h["item_id"])
+            elif self.kind == "series" and h["kind"] == "episode" and (h.get("extra") or {}).get("series_id"):
+                key = (h["source_id"], "series", str(h["extra"]["series_id"]))
+            else:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            it = st.item(*key)
+            if it is not None and not (hide and it.adult):
+                out.append(it)
+            if len(out) >= 40:
+                break
+        return out
+
     def special_categories(self) -> list[dict]:
         st = self.ctx.store
-        return [{"key": "fav", "name": "⭐  Favoriler", "count": len(st.favorites(self.kind, self.ctx.hide_adult()))},
+        cont = len(self._continue_items())
+        rows = [{"key": "continue", "name": "▶  İzlemeye devam et", "count": cont}] if cont else []
+        return rows + [{"key": "fav", "name": "⭐  Favoriler", "count": len(st.favorites(self.kind, self.ctx.hide_adult()))},
                 {"key": "all", "name": "🎬  Tümü" if self.kind == "movie" else "🎞  Tümü",
                  "count": st.count_items(self.kind, self.ctx.hide_adult())}]
 
@@ -501,6 +527,12 @@ class _PosterBrowser(_BrowserBase):
             for h in self.ctx.store.history(("movie",), limit=400):
                 if h["duration"]:
                     prog[(h["source_id"], "movie", h["item_id"])] = h["position"] / h["duration"]
+        else:   # dizi afişinde son izlenen bölümün ilerlemesi
+            for h in self.ctx.store.history(("episode",), limit=400):
+                sid = (h.get("extra") or {}).get("series_id")
+                key = (h["source_id"], "series", str(sid))
+                if sid and h["duration"] and key not in prog:
+                    prog[key] = h["position"] / h["duration"]
         self.model.set_progress(prog)
         if not self.view.currentIndex().isValid() and self.model.items:
             self.view.setCurrentIndex(self.model.index(0))

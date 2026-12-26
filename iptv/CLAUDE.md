@@ -127,3 +127,6 @@ python -m pytest tests -q              # testler (libmpv2/ffmpeg/7z varsa başs�
   süresi geçen takılı kayıt `reap`'te sonlandırılır. Güncellemede pip başarısızsa `git reset --hard` ile geri alınır.
 - Ayar değişince oynatıcı yalnız `PLAYER_SECTIONS` değiştiyse yeniden ayarlanır. Çoklu görüntü kapanışı `done()`
   (Esc de) → `_finish` motorları kapatır.
+- YouTube gibi film/dizi: `_PosterBrowser._continue_items` → "▶ İzlemeye devam et" kategorisi (varsa en üstte; dizide
+  son izlenen bölümün dizisi), dizi afişinde de ilerleme çubuğu; `PosterDelegate` fare üstündeyken karartma + ▶ +
+  "Devam · %".
