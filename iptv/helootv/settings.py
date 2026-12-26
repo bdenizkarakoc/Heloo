@@ -134,14 +134,14 @@ CHOICES: dict[tuple[str, str], tuple] = {
     ("controls", "catchup"): ("ask", "off", "direct"),
     ("audio", "prefer"): ("tr", "original"),
     ("subtitles", "prefer"): ("tr", "off"),
+    ("controls", "wheel"): ("seek", "volume"),
+    ("controls", "dblclick"): ("none", "fullscreen"),
+    ("controls", "middle_click"): ("none", "pause", "fullscreen", "mute"),
 }
 
 RANGES: dict[tuple[str, str], tuple[float, float]] = {
     ("audio", "volume"): (0, 150),
     ("controls", "seek_step"): (1, 60),
-    ("controls", "wheel"): ("seek", "volume"),
-    ("controls", "dblclick"): ("none", "fullscreen"),
-    ("controls", "middle_click"): ("none", "pause", "fullscreen", "mute"),
     ("picture", "brightness"): (-100, 100), ("picture", "contrast"): (-100, 100),
     ("picture", "saturation"): (-100, 100), ("picture", "gamma"): (-100, 100), ("picture", "hue"): (-100, 100),
     ("picture", "deband"): (0, 3),
@@ -208,7 +208,7 @@ def _migrate(s: dict, version) -> None:
             s["lossless"]["mode"] = "fullscreen"
     if not isinstance(version, int) or version < 3:
         # v2: varsayılan "low" (1,5 sn) tampon çoğu IPTV sağlayıcısında donmaya yol açtı; canlıya yetişme kapalı
-        if s["latency"].get("mode") in ("low", "ultra"):
+        if s["latency"].get("mode") == "low":           # yalnız eski varsayılan (kullanıcının "ultra" seçimi kalır)
             s["latency"]["mode"] = "balanced"
         s["latency"]["chase"] = False
     if not isinstance(version, int) or version < 4:
@@ -223,8 +223,14 @@ def _migrate(s: dict, version) -> None:
         # v5 varsayılanı "Doğal" + hafif keskinlik görüntüyü soluk/yumuşak bırakıyordu → "Net (önerilen)".
         # Yalnız hiç değiştirilmemişse (kullanıcının kendi ayarı korunur)
         pic = s.get("picture", {})
+
+        def zero(k) -> bool:
+            try:
+                return int(pic.get(k, 0) or 0) == 0
+            except (TypeError, ValueError):     # elle bozulmuş değer: açılışı engellemesin, "değiştirilmiş" say
+                return False
         untouched = (pic.get("preset") == "natural" and s["video"].get("sharpen") == "light"
-                     and all(int(pic.get(k, 0) or 0) == 0 for k in ("brightness", "contrast", "saturation", "gamma", "hue")))
+                     and all(zero(k) for k in ("brightness", "contrast", "saturation", "gamma", "hue")))
         if untouched:
             from .player.options import apply_preset
             apply_preset(s, "net")

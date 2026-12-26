@@ -96,8 +96,8 @@ class PictureDialog(QDialog):
         lay.addLayout(grid)
 
         btns = QHBoxLayout()
-        reset = QPushButton("Sıfırla (Doğal)")
-        reset.clicked.connect(lambda: self._preset("natural"))
+        reset = QPushButton("Sıfırla (Net)")
+        reset.clicked.connect(lambda: self._preset("net"))
         close = QPushButton("Kapat")
         close.setObjectName("Primary")
         close.clicked.connect(self.accept)

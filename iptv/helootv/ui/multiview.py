@@ -148,11 +148,15 @@ class MultiViewWindow(QDialog):
         self.count = n
         for k, b in self.layout_btns.items():
             b.setChecked(k == n)
+        self.rows[0].setVisible(True)        # büyütülmüş hücreden (rows[0] gizli) 2'ye geçişte boş kalmasın
         self.rows[1].setVisible(n == 4)
         for i, c in enumerate(self.cells):
             c.setVisible(i < n)
             if i >= n and c.engine:       # gizlenen hücrenin yayını kapanır (bağlantı boşalsın)
                 self._stop_cell(c)
+                c.pick.blockSignals(True)
+                c.pick.setCurrentIndex(0)
+                c.pick.blockSignals(False)
         self.equalize()
         QTimer.singleShot(0, self.equalize)   # gizliyken verilen boyut 0 kalır: görünür olunca yeniden böl
         self.solo = None
@@ -282,11 +286,24 @@ class MultiViewWindow(QDialog):
         for c in self.cells:
             self._stop_cell(c)
 
-    def closeEvent(self, event) -> None:
+    def _finish(self) -> None:
+        """Kapanış (✕ ya da Esc): hücre yayınları kapanır, seçili kanal ana oynatıcıda sürer. Bir kez çalışır."""
+        if getattr(self, "_finished", False):
+            return
+        self._finished = True
+        self._hover.stop()
         # fareyle gezinmek (ses imleci izler) ana kanalı değiştirmez: tıklanarak seçilen hücre, o boşsa ilk dolu hücre
         cands = [self.chosen] + [c.index for c in self.cells[:self.count]]
         active = next((self.cells[i].item for i in cands if i < self.count and self.cells[i].item is not None), None)
         self.shutdown()
         if active is not None:
             self.open_in_main.emit(active)
+
+    def done(self, r) -> None:
+        # Esc → reject() → done(): Qt 6.3+ closeEvent çağırmadan siler → mpv motorları açık kalırdı
+        self._finish()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self._finish()
         super().closeEvent(event)

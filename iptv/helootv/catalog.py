@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -25,6 +26,9 @@ class RefreshError(Exception):
 
 def _noop(_msg: str) -> None:
     pass
+
+
+XC_LIVE_RE = re.compile(r"/(?:live/)?[^/]+/[^/]+/\d+(?:\.\w+)?$")
 
 
 def stable_id(*parts: str) -> str:
@@ -66,6 +70,20 @@ def import_m3u(store: Store, source: dict, pl: M3UPlaylist, translate: bool = Tr
     items: dict[str, list[tuple]] = {"live": [], "movie": [], "series": []}
     series_rows: dict[str, dict] = {}
     episodes: list[tuple] = []
+    used: set = set()
+
+    def uid(*parts) -> str:
+        """Aynı adres iki grupta (çok yaygın) → ikinci kopya kaybolmasın: çakışırsa grup eklenir.
+        İlk kopyanın kimliği eskisiyle aynı kalır (favori/geçmiş bozulmaz)."""
+        base = stable_id(*parts)
+        i, cur = 1, base
+        while cur in used:
+            cur = stable_id(*parts, group, str(i))
+            i += 1
+        used.add(cur)
+        return cur
+
+    live_n = 0
     for idx, e in enumerate(pl.entries, start=1):
         group = e.group.strip() or "Diğer"
         shown = translate_group(group) if translate else group
@@ -86,11 +104,19 @@ def import_m3u(store: Store, source: dict, pl: M3UPlaylist, translate: bool = Tr
             days = to_int(e.attrs.get("catchup-days") or e.attrs.get("tvg-rec") or (pl.header.get("catchup-days")), 0)
             if not days and (catch.get("catchup") or pl.header.get("catchup")):
                 days = 1
-            items["live"].append((stable_id(e.url), idx, e.name, cat_id, e.logo, e.url, e.tvg_id or e.tvg_name, "",
+            if days and not (catch.get("catchup") or catch.get("catchup-type") or catch.get("catchup-source")):
+                if XC_LIVE_RE.search(e.url):
+                    catch["catchup"] = "xc"          # Xtream get.php listesi: /live/kullanıcı/şifre/kimlik
+                    extra["catchup"] = catch
+                else:
+                    days = 0             # geri izleme biçimi yok → ⟲ işareti gösterilmesin (adres kurulamaz)
+            live_n += 1
+            num = to_int(e.attrs.get("tvg-chno"), 0) or live_n
+            items["live"].append((uid(e.url), num, e.name, cat_id, e.logo, e.url, e.tvg_id or e.tvg_name, "",
                                   None, "", 0, days, adult, json.dumps(extra, ensure_ascii=False)))
         elif e.kind == "movie":
             extra = {"headers": headers} if headers else {}
-            items["movie"].append((stable_id(e.url), idx, e.name, cat_id, e.logo, e.url, "", "", None,
+            items["movie"].append((uid(e.url), idx, e.name, cat_id, e.logo, e.url, "", "", None,
                                    year_from(e.name), 0, 0, adult, json.dumps(extra, ensure_ascii=False)))
         else:
             series_name = e.series or e.name
@@ -102,7 +128,7 @@ def import_m3u(store: Store, source: dict, pl: M3UPlaylist, translate: bool = Tr
             ep_extra = {"logo": e.logo}
             if headers:
                 ep_extra["headers"] = headers
-            episodes.append((ser_id, stable_id(e.url), e.season or 1, e.episode or 0, e.name, e.url, "",
+            episodes.append((ser_id, uid(e.url), e.season or 1, e.episode or 0, e.name, e.url, "",
                              json.dumps(ep_extra, ensure_ascii=False)))
     for ser_id, s in series_rows.items():
         items["series"].append((ser_id, s["num"], s["name"], s["cat"], s["logo"], "", "", "", None, year_from(s["name"]),
@@ -119,10 +145,10 @@ def import_m3u(store: Store, source: dict, pl: M3UPlaylist, translate: bool = Tr
 def _xtream_categories(client: XtreamClient, kind: str) -> dict[str, tuple]:
     cats = {}
     for i, c in enumerate(client.categories(kind)):
-        cid = str(c.get("category_id", "")).strip()
+        cid = str(c.get("category_id") if c.get("category_id") is not None else "").strip()
         if not cid:
             continue
-        name = (c.get("category_name") or "Kategori").strip()
+        name = str(c.get("category_name") or "Kategori").strip()
         adult = 1 if (str(c.get("is_adult", "0")) == "1" or is_adult(name)) else 0
         cats[cid] = (cid, name, i, adult)
     return cats
@@ -135,7 +161,12 @@ def import_xtream(store: Store, source: dict, client: XtreamClient, progress: Pr
         progress(f"{source['name']}: {label} alınıyor…")
         cats = _xtream_categories(client, kind)
         rows = []
-        for i, s in enumerate(client.streams(kind), start=1):
+        streams = client.streams(kind)
+        if not streams and store.count_items_any(sid, kind):
+            # sunucu anlık boş yanıt verdi: eldeki liste silinmesin (favoriler/geçmiş boşa düşmesin)
+            counts[kind] = store.count_items_any(sid, kind)
+            continue
+        for i, s in enumerate(streams, start=1):
             if kind == "series":
                 item_id = str(s.get("series_id") or "")
                 logo = s.get("cover") or ""
@@ -155,7 +186,7 @@ def import_xtream(store: Store, source: dict, client: XtreamClient, progress: Pr
                 year = year_from(s.get("year"), s.get("name")) if kind == "movie" else ""
             if not item_id:
                 continue
-            name = (s.get("name") or s.get("title") or "").strip() or f"#{item_id}"
+            name = str(s.get("name") or s.get("title") or "").strip() or f"#{item_id}"
             cat_id = str(s.get("category_id") if s.get("category_id") is not None else "")
             if cat_id not in cats:
                 if "" not in cats:

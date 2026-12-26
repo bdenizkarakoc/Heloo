@@ -259,6 +259,12 @@ class Store:
             e.execute("DELETE FROM epg_channels WHERE source_id=?", (source_id,))
 
     # ------------------------------------------------------------------ katalog
+    def count_items_any(self, source_id: int, kind: str) -> int:
+        """Kaynaktaki bir türün öğe sayısı (yetişkin süzgeci yok)."""
+        row = self.conn.execute("SELECT COUNT(*) FROM items WHERE source_id=? AND kind=?",
+                                   (source_id, kind)).fetchone()
+        return int(row[0] or 0)
+
     def replace_catalog(self, source_id: int, kind: str, categories: Iterable[tuple], items: Iterable[tuple],
                         episodes: Iterable[tuple] | None = None) -> int:
         """categories: (cat_id, name, sort, adult); items: (item_id, num, name, cat_id, logo, url, epg_id, ext,
@@ -403,6 +409,18 @@ class Store:
         r = self.conn.execute("SELECT position, duration FROM history WHERE source_id=? AND kind=? AND item_id=?",
                               key).fetchone()
         return (r[0], r[1]) if r else None
+
+    def progress_many(self, source_id: int, kind: str, item_ids) -> dict:
+        """Birden çok öğenin kaldığı yeri tek sorguda: {item_id: (konum, süre, güncellenme)}."""
+        ids = [str(i) for i in item_ids]
+        out: dict = {}
+        for i in range(0, len(ids), 500):
+            part = ids[i:i + 500]
+            q = ("SELECT item_id, position, duration, updated FROM history WHERE source_id=? AND kind=? "
+                 f"AND item_id IN ({', '.join('?' for _ in part)})")
+            for r in self.conn.execute(q, (source_id, kind, *part)):
+                out[r[0]] = (r[1] or 0.0, r[2] or 0.0, r[3] or 0)
+        return out
 
     def history(self, kinds: tuple[str, ...] | None = None, limit: int = 60) -> list[dict]:
         sql = "SELECT * FROM history"

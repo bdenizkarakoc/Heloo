@@ -81,9 +81,16 @@ def apply(repo: Path | None = None, progress=None) -> dict:
     if changed:
         say("Gerekli paketler güncelleniyor…")
         flags = 0x08000000 if sys.platform.startswith("win") else 0
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(repo / REQUIREMENTS)],
-                           capture_output=True, text=True, creationflags=flags)
-        updated = r.returncode == 0
+        try:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(repo / REQUIREMENTS)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900,
+                               creationflags=flags)
+            updated, err = r.returncode == 0, r.stderr or ""
+        except (OSError, subprocess.SubprocessError) as e:
+            updated, err = False, str(e)
         if not updated:
-            say("⚠ Paketler güncellenemedi: " + ((r.stderr or "").strip().splitlines() or ["?"])[-1])
+            # yeni kod eski paketlerle açılmayabilir → güncellemeyi geri al (uygulama çalışır kalsın)
+            _git(repo, "reset", "--hard", "--quiet", before)
+            raise UpdateError("Gerekli paketler güncellenemedi, güncelleme geri alındı: "
+                              + (err.strip().splitlines() or ["?"])[-1])
     return {"from": before[:7], "to": after[:7], "requirements_changed": changed, "packages_updated": updated}

@@ -61,7 +61,8 @@ class GuideCanvas(QWidget):
 
     def hit(self, pos: QPoint):
         row = (pos.y() - HEAD_H) // ROW_H
-        if pos.y() < HEAD_H or not (0 <= row < len(self.items)):
+        top = self.scroll.verticalScrollBar().value()      # saat şeridi kaydırınca üstte sabit kalır
+        if pos.y() < top + HEAD_H or not (0 <= row < len(self.items)):
             return None, None, -1
         item = self.items[row]
         hs = self.scroll.horizontalScrollBar().value()

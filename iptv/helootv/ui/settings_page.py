@@ -388,7 +388,7 @@ class SettingsPage(QScrollArea):
         self.ai.setToolTip("RTX VSR'nin büyütmediği durumlarda (fotoğraf, VSR kapalı, NVIDIA olmayan kart) 2 kat "
                            "yapay zekâ büyütmesi. GitHub'dan 'mpv bileşenlerini indir' ile gelir.")
         self.sharpen = QComboBox()
-        for label, val in (("Kapalı", "off"), ("Hafif (önerilen)", "light"), ("Orta", "medium"), ("Güçlü", "strong")):
+        for label, val in (("Kapalı", "off"), ("Hafif", "light"), ("Orta (önerilen)", "medium"), ("Güçlü", "strong")):
             self.sharpen.addItem(label, val)
         self.denoise = QComboBox()
         for label, val in (("Otomatik — SD/720p/1080p yayınlarda açık", "auto"), ("Kapalı", "off"), ("Hafif", "light"),
@@ -521,7 +521,7 @@ class SettingsPage(QScrollArea):
         opn.clicked.connect(self._open_rec_folder)
         rec_row.addWidget(pick)
         rec_row.addWidget(opn)
-        note = QLabel("Çift tık her zaman tam ekran. Kenar alanları videonun sol ve sağ üçte biridir; ekranda "
+        note = QLabel("Kenarda çift tık sarmayı sürdürür. Kenar alanları videonun sol ve sağ üçte biridir; ekranda "
                       "\"⏪ 5 sn\" / \"5 sn ⏩\" yazar.")
         note.setWordWrap(True)
         note.setObjectName("Muted")
@@ -565,7 +565,7 @@ class SettingsPage(QScrollArea):
             self.lat_buttons[key] = rb
             rb.toggled.connect(self._changed)
             lay.addWidget(rb)
-        self.chase = QCheckBox("Canlıya yetiş: gecikme birikirse oynatmayı %8 hızlandırıp yayına geri yetiş "
+        self.chase = QCheckBox("Canlıya yetiş: gecikme birikirse oynatmayı %4 hızlandırıp yayına geri yetiş "
                                "(ses perdesi korunur)")
         self.chase.toggled.connect(self._changed)
         lay.addWidget(self.chase)

@@ -110,3 +110,20 @@ python -m pytest tests -q              # testler (libmpv2/ffmpeg/7z varsa başs�
 - İçerik/telif: uygulama yalnız oynatıcıdır; korsan liste, hesap ya da adres ekleme. Ücretsiz örnek kaynak yalnızca
   iptv-org'un herkese açık listesi (kullanıcı isterse).
 - Değişiklikten sonra `python -m pytest tests -q`; arayüz değişikliğinde offscreen ekran görüntüsüyle kontrol et.
+- Başka uygulamadayken tepki yok: `_app_foreground` (GetForegroundWindow kökü) — fare yoklaması tık/çift tıkı yalnız
+  Heloo TV öndeyken (mini oynatıcı hariç) işler, tam ekran çubuğu yalnız pencere içinde ve öndeyken açılır, imleç
+  gizleme ve çoklu görüntü ses takibi `player_panel._cursor_over` ile. Sabit mini oynatıcı kısayolu Ctrl+SOL Alt
+  (AltGr = Ctrl+Sağ Alt yazarken tetiklenmez). ctypes HWND dönüşleri `restype=wintypes.HWND`.
+- Pencere: `_normal_geometry` (mini oynatıcı/tam ekranda kapatılsa da olağan boyut kaydedilir); F11 mini oynatıcıdan
+  önce çıkar; mini oynatıcıda sinema modu `_pre_pip["theater"]`'a yazılır.
+- Film/bölüm kopması: `_ended_early` (son konum < %94 ve >60 sn kaldı) → bitti sayılmaz, kaldığı yerden 3 kez yeniden
+  açılır; film/bölüm HTTP'de de `LAVF_RECONNECT`. `_save_current_progress` durdurma/geçiş/kapanışta. Bölüm bitince
+  `NEXT_EPISODE_SECONDS` geri sayım (`_next_timer`, Esc iptal). Geçmişten bölüm açılınca bölüm listesi önce alınır.
+  Dizi ilerlemesi `store.progress_many` (tek sorgu), `SeriesDetails.refresh_progress`.
+- M3U: aynı adres iki grupta → ikinci kopyaya grup eklenmiş kimlik (`catalog.import_m3u` `uid`; ilk kimlik değişmez);
+  `tvg-chno` numara; geri izleme biçimi yoksa arşiv 0, Xtream biçimli adreste (`XC_LIVE_RE`) `xc`. Xtream boş yanıt
+  eldeki listeyi silmez (`store.count_items_any`).
+- Kayıt: FFmpeg hata çıktısı geçici dosyaya (boru dolup donmasın), `-rw_timeout`, elle kayıtta `MAX_MANUAL_SECONDS`,
+  süresi geçen takılı kayıt `reap`'te sonlandırılır. Güncellemede pip başarısızsa `git reset --hard` ile geri alınır.
+- Ayar değişince oynatıcı yalnız `PLAYER_SECTIONS` değiştiyse yeniden ayarlanır. Çoklu görüntü kapanışı `done()`
+  (Esc de) → `_finish` motorları kapatır.

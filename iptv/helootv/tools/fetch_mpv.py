@@ -162,12 +162,13 @@ def extract(archive: Path, members: list[str], outdir: Path, sevenzip: str) -> l
     """Arşivden yalnız istenen dosyaları (klasör yapısını yok sayarak) çıkarır."""
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = [sevenzip, "e", str(archive), f"-o{outdir}", "-y", "-r", *members]
-    res = subprocess.run(cmd, capture_output=True, text=True, creationflags=_creationflags())
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                         creationflags=_creationflags())
     if res.returncode != 0:
         tar = shutil.which("tar")
         if tar:  # Windows 10/11 tar.exe (libarchive) 7z okuyabilir
             res2 = subprocess.run([tar, "-xf", str(archive), "-C", str(outdir)], capture_output=True, text=True,
-                                  creationflags=_creationflags())
+                                  encoding="utf-8", errors="replace", creationflags=_creationflags())
             if res2.returncode != 0:
                 raise FetchError(f"Arşiv açılamadı: {res.stderr.strip() or res2.stderr.strip()}")
         else:

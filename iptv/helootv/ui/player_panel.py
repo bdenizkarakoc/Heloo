@@ -406,9 +406,9 @@ class PlayerPanel(QWidget):
             (where if where is not None else row).addWidget(b)
             return b
 
-        self.btn_prev = btn("⏮", "Önceki kanal / bölüm (Yukarı ok)", self.prev_clicked)
+        self.btn_prev = btn("⏮", "Önceki kanal / bölüm (Ctrl+↑)", self.prev_clicked)
         self.btn_pause = btn("⏯", "Duraklat / sürdür (Boşluk)", self.pause_clicked)
-        self.btn_next = btn("⏭", "Sonraki kanal / bölüm (Aşağı ok)", self.next_clicked)
+        self.btn_next = btn("⏭", "Sonraki kanal / bölüm (Ctrl+↓)", self.next_clicked)
         self.btn_stop = btn("⏹", "Durdur", self.stop_clicked)
         self.btn_rec = btn("⏺", "Bu yayını kaydet (Ctrl+R) — yeniden kodlamadan, kayıpsız", self.record_clicked)
         self.btn_live = btn("⦿ Canlı", "Zaman kaydırmadan çık, canlı yayına atla (L)", self.live_clicked)
@@ -444,7 +444,7 @@ class PlayerPanel(QWidget):
         self.btn_pip = btn("⧉", "Resim içinde resim: her zaman üstte küçük pencere (Ctrl+M)", self.pip_clicked,
                            where=top)
         self.btn_theater = btn("▭", "Sinema modu: listeleri gizle (T)", self.theater_clicked, where=top)
-        self.btn_fs = btn("⛶", "Tam ekran (F / çift tık)", self.fullscreen_clicked, where=top)
+        self.btn_fs = btn("⛶", "Tam ekran (F)", self.fullscreen_clicked, where=top)
         bl.addLayout(row)
         lay.addWidget(self.bar)
         # mini oynatıcı (resim içinde resim) denetim şeridi: yalnız o kipte görünür, Qt düğmeleri (her zaman çalışır)

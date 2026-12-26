@@ -95,6 +95,9 @@ class MainWindow(QMainWindow):
         self._wire()
         self.setAcceptDrops(True)
         self._save_timer = QTimer(self, singleShot=True, interval=600, timeout=self._save_settings)
+        # YouTube gibi: bölüm bitince "Sonraki bölüm 5 sn içinde…" (Esc iptal)
+        self._next_timer = QTimer(self, interval=1000, timeout=self._next_countdown_tick)
+        self._next_left = 0
         self._search_timer = QTimer(self, singleShot=True, interval=280, timeout=self._apply_search)
         self._digit_timer = QTimer(self, singleShot=True, interval=1600, timeout=self._commit_digits)
         self._tick_timer = QTimer(self, interval=500, timeout=self._tick)
@@ -390,7 +393,10 @@ class MainWindow(QMainWindow):
             self.player.show_video()
             if req:
                 self._status(f"Oynatılıyor: {req.title}")
-                QTimer.singleShot(1200, self._lossless_auto)
+                # yalnız yeni yayının ilk karesinde (her sarmada değil: kullanıcı kapattıysa yeniden açılmasın)
+                if getattr(self, "_ls_auto_req", None) is not req:
+                    self._ls_auto_req = req
+                    QTimer.singleShot(1200, self._lossless_auto)
         elif name == "file-loaded":
             if req:
                 self._status(f"Bağlandı: {req.title} — görüntü bekleniyor…")
@@ -499,6 +505,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, f"Oynatıcı hazır değil.\n\n{e}")
                 return False
         self._save_current_progress()
+        self._next_timer.stop()
         if not (self.current_req and req.key == self.current_req.key):
             self._drop_retries = 0
         self.current_req = req
@@ -634,6 +641,38 @@ class MainWindow(QMainWindow):
         if self._start(req):
             self._set_theater(True)
 
+    NEXT_EPISODE_SECONDS = 5
+
+    def _has_next_episode(self) -> bool:
+        ctx = self._episode_ctx
+        return bool(ctx) and ctx["index"] + 1 < len(ctx["episodes"])
+
+    def _show_next_countdown(self) -> None:
+        ctx = self._episode_ctx or {}
+        eps, i = ctx.get("episodes") or [], ctx.get("index", 0) + 1
+        nxt = eps[i] if 0 <= i < len(eps) else {}
+        label = f"S{int(nxt.get('season') or 1):02d}B{int(nxt.get('episode') or 0):02d}" if nxt else ""
+        self.player.set_idle(f"Sonraki bölüm {self._next_left} sn içinde…",
+                             f"{label} {(nxt.get('title') or '').strip()}\nEsc: iptal")
+        self._status(f"Sonraki bölüm {self._next_left} sn içinde — Esc: iptal")
+
+    def _next_countdown_tick(self) -> None:
+        self._next_left -= 1
+        if self._next_left > 0:
+            self._show_next_countdown()
+            return
+        self._next_timer.stop()
+        if self._step_episode(1):
+            self._status("Sonraki bölüm oynatılıyor…")
+
+    def _cancel_next_episode(self) -> bool:
+        if not self._next_timer.isActive():
+            return False
+        self._next_timer.stop()
+        self.player.set_idle("Bitti", "Sonraki bölüm iptal edildi")
+        self._status("Sonraki bölüm iptal edildi.")
+        return True
+
     def _step_episode(self, delta: int) -> bool:
         ctx = self._episode_ctx
         if not ctx:
@@ -687,6 +726,11 @@ class MainWindow(QMainWindow):
                           subtitle=f"Geri izleme · {time.strftime('%d.%m %H:%M', time.localtime(prog['start']))}")
         if self._start(req):
             self.player.set_now_playing(req.title, req.subtitle, False, replay=True)
+            # "Canlıya dön" ve kanal değiştirme bu kanaldan sürsün (rehberden başka kanalın tekrarı açılabilir)
+            if self.current_item and self.current_item.key != item.key:
+                self.prev_item = self.current_item
+            self.current_item = item
+            self.live_page.model.set_playing(item.key)
 
     def play_history(self, h: dict | None) -> None:
         if not isinstance(h, dict):
@@ -719,9 +763,27 @@ class MainWindow(QMainWindow):
             ep = {"id": item_id, "season": extra.get("season") or 1, "episode": extra.get("episode") or 0,
                   "ext": extra.get("ext") or "", "url": extra.get("url") or "", "title": extra.get("ep_title", "")}
             cached = self.ctx.series_cache.get(series.key)
-            episodes = (cached or {}).get("episodes") or [ep]
-            ep = next((e for e in episodes if e["id"] == item_id), ep)
-            self.play_episode(series, ep, episodes if ep in episodes else [ep], start)
+            if cached is None:
+                # yeniden açılıştan sonra bölüm listesi önbellekte yok → önce alınır (sonraki bölüm çalışsın)
+                client = self.ctx.client(sid)
+
+                def fetch():
+                    if client is None:
+                        return {"episodes": self.store.episodes(sid, series.item_id), "info": {}}
+                    return client.series_info(series.item_id)
+
+                def got(info):
+                    self.ctx.series_cache[series.key] = info or {}
+                    self._play_episode_from(series, ep, (info or {}).get("episodes") or [], item_id, start)
+                run_task(fetch, on_done=got,
+                         on_error=lambda _e: self._play_episode_from(series, ep, [], item_id, start))
+                return
+            self._play_episode_from(series, ep, cached.get("episodes") or [], item_id, start)
+
+    def _play_episode_from(self, series, ep: dict, episodes: list, item_id, start) -> None:
+        episodes = episodes or [ep]
+        ep = next((e for e in episodes if str(e["id"]) == str(item_id)), ep)
+        self.play_episode(series, ep, episodes if ep in episodes else [ep], start)
 
     # ================================================================== kendi dosyalarım / bağlantılar
     def _fill_open_menu(self) -> None:
@@ -904,8 +966,12 @@ class MainWindow(QMainWindow):
             st_dur = self.engine.status().get("duration") if self.engine else None
             dur = st_dur or (self._last_st[2] if getattr(self, "_last_st", None) else 0) or 1
             self.store.save_progress(req.key, req.title, req.logo, dur, dur, req.meta)
-        if req.kind == "episode" and self.settings["ui"]["auto_next_episode"] and self._step_episode(1):
-            self._status("Sonraki bölüm oynatılıyor…")
+        if req.kind == "episode" and self.settings["ui"]["auto_next_episode"] and self._has_next_episode():
+            self.current_req = None
+            self._refresh_progress_views()
+            self._next_left = self.NEXT_EPISODE_SECONDS
+            self._show_next_countdown()
+            self._next_timer.start()
             return
         if req.kind == "file" and self._step_file(1):
             return
@@ -918,6 +984,7 @@ class MainWindow(QMainWindow):
 
     def stop(self) -> None:
         self._loading_timer.stop()
+        self._next_timer.stop()
         self._save_current_progress()
         if self.engine:
             self.engine.stop()
@@ -967,6 +1034,8 @@ class MainWindow(QMainWindow):
 
     # ================================================================== tuşlar
     def _on_key(self, action: str, args: list) -> None:
+        if action == "esc" and self._cancel_next_episode():
+            return
         req = self.current_req
         live = bool(req and req.kind == "live")
         eng = self.engine
@@ -1035,7 +1104,7 @@ class MainWindow(QMainWindow):
             eng.flash("⏮ Baştan")
         elif action == "digit" and args:
             if live or not req:
-                self._digits = (self._digits + args[0])[-4:]
+                self._digits = (self._digits + args[0])[-6:]          # büyük listelerde 5 haneli numaralar
                 if eng:
                     eng.show_text(f"Kanal: {self._digits}_", 1700)
                 self._digit_timer.start()
@@ -1715,6 +1784,7 @@ class MainWindow(QMainWindow):
     def _refresh_progress_views(self) -> None:
         self.movies_page.after_items()
         self.movies_page.details_widget.refresh_buttons()
+        self.series_page.details_widget.refresh_progress()
         if self._tab_key() == "fav":
             self.fav_page.reload()
 
@@ -1725,13 +1795,20 @@ class MainWindow(QMainWindow):
             self._status("İzleme geçmişi temizlendi.")
 
     # ================================================================== ayarlar / sistem
+    PLAYER_SECTIONS = ("video", "picture", "latency", "audio", "subtitles", "network", "controls", "lossless")
+
     def _on_settings_changed(self) -> None:
         self._save_timer.start()
         self.recorder.folder = Path(self.settings["record"].get("folder") or recorder_default_folder())
         if hasattr(self, "_ls_shortcut"):
             self._ls_shortcut.setKey(QKeySequence(self.settings["lossless"].get("app_shortcut") or "Ctrl+Z"))
-        if self.engine:
+        # oynatıcı ayarları yalnız gerçekten değiştiyse uygulanır (her tuş vuruşunda filtre zinciri yeniden
+        # kurulup görüntü takılıyordu)
+        import copy
+        snap = {k: copy.deepcopy(self.settings.get(k)) for k in self.PLAYER_SECTIONS}
+        if self.engine and snap != getattr(self, "_player_snap", None):
             self.engine.apply_settings(self.settings)
+        self._player_snap = snap
         hide = self.settings["ui"]["hide_adult"]
         if getattr(self, "_last_hide_adult", hide) != hide:
             self._reload_pages()
@@ -2048,6 +2125,9 @@ class MainWindow(QMainWindow):
             rec = self.recorder.stop(self._rec_current)
             self._rec_current = None
             self.player.set_recording(None)
+            for job in self.scheduler.jobs:          # elle durdurulan zamanlanmış kayıt "sürüyor" kalmasın
+                if rec and job.state == "running" and job.id == getattr(rec, "job_id", None):
+                    self.scheduler.mark(job, "done")
             if rec:
                 self._status(f"Kayıt durdu: {rec.path}")
                 if self.engine:
@@ -2611,7 +2691,9 @@ class MainWindow(QMainWindow):
         if self.current_req.subtitle and self.current_req.kind == "episode":
             title = f"{title} {self.current_req.subtitle}"
         dlg = OnlineSubsDialog(self.settings, title, self)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
         dlg.key_changed.connect(self._save_timer.start)
+        dlg.key_changed.connect(self.settings_page.load)   # ayarlar sayfası eski (boş) anahtarı geri yazmasın
         dlg.chosen.connect(lambda path, t, lang: self.engine and self.engine.sub_add(path, t, lang))
         dlg.exec()
 
@@ -2621,6 +2703,7 @@ class MainWindow(QMainWindow):
         dlg.install.connect(self._install_ai_subs)
         dlg.start.connect(self._start_ai_subs)
         dlg.exec()
+        self.settings_page.load()                          # seçilen model ayarlar sayfasında da görünsün
 
     def _install_ai_subs(self) -> None:
         from .. import ai_subs

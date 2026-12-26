@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import collections
+import time
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QPixmap
@@ -10,7 +11,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetwork
 from .. import paths
 
 MAX_PARALLEL = 8
-MAX_IMAGES = 700
+MAX_IMAGES = 300            # 800×1200'e kadar görüntüler: bellek 1 GB'ı aşmasın
 MAX_PIXMAPS = 2500
 
 
@@ -28,7 +29,7 @@ class ImageLoader(QObject):
         self._pixmaps: collections.OrderedDict[tuple, QPixmap] = collections.OrderedDict()
         self._queue: collections.deque[str] = collections.deque()
         self._pending: set[str] = set()
-        self._failed: set[str] = set()
+        self._failed: dict[str, float] = {}       # adres → yeniden deneme zamanı (ağ hatası kalıcı sayılmaz)
         self._active = 0
         self._notify: set[str] = set()
         self._timer = QTimer(self)
@@ -38,6 +39,8 @@ class ImageLoader(QObject):
 
     def pixmap(self, url: str, size: QSize, mode: str = "fit", dpr: float = 1.0) -> QPixmap | None:
         """mode: fit (logo, oran korunur) | cover (afiş, kırpılarak doldurur). Hazır değilse None döner ve yükler."""
+        if url in self._failed and time.monotonic() >= self._failed[url]:
+            del self._failed[url]
         if not url or url in self._failed or not url.startswith(("http://", "https://", "file:")):
             return None
         key = (url, size.width(), size.height(), mode, round(dpr, 2))
@@ -88,11 +91,13 @@ class ImageLoader(QObject):
         self._active -= 1
         self._pending.discard(url)
         img = QImage()
-        if reply.error() == QNetworkReply.NoError:
+        net_ok = reply.error() == QNetworkReply.NoError
+        if net_ok:
             img.loadFromData(reply.readAll())
         reply.deleteLater()
         if img.isNull():
-            self._failed.add(url)
+            # indirildi ama resim değil → bu oturumda bir daha deneme; ağ hatası → 5 dk sonra yeniden dene
+            self._failed[url] = float("inf") if net_ok else time.monotonic() + 300
         else:
             if img.width() > 800 or img.height() > 1200:
                 img = img.scaled(QSize(800, 1200), Qt.KeepAspectRatio, Qt.SmoothTransformation)

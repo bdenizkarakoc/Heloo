@@ -653,7 +653,8 @@ class MovieDetails(_DetailsBase):
                 with_tmdb(info)
 
         self.plot.setText("Ayrıntılar yükleniyor…")
-        run_task(client.vod_info, item.item_id, on_done=done, on_error=lambda e: self.plot.setText(""))
+        run_task(client.vod_info, item.item_id, on_done=done,
+                 on_error=lambda e: token == self._token and self.plot.setText(""))
 
     def refresh_buttons(self) -> None:
         item = self.item
@@ -821,27 +822,32 @@ class SeriesDetails(_DetailsBase):
             done(self.ctx.series_cache[cache_key])
         else:
             self.episodes.addItem("Bölümler yükleniyor…")
-            run_task(fetch, on_done=done, on_error=lambda e: (self.episodes.clear(),
-                                                               self.episodes.addItem(f"Bölümler alınamadı: {e}")))
+            def failed(e):
+                if token == self._token:          # geç gelen hata başka dizinin listesini silmesin
+                    self.episodes.clear()
+                    self.episodes.addItem(f"Bölümler alınamadı: {e}")
+            run_task(fetch, on_done=done, on_error=failed)
 
     def _compute_resume(self) -> None:
         """Bu dizide en son izlenen bölüm: yarımsa kaldığı yer, bittiyse sıradaki bölüm."""
         self._resume_ep = None
+        self.btn_resume.hide()
         if not self.item:
             return
-        rows = self.ctx.store.history(("episode",), limit=400)
-        ids = {e["id"]: e for e in self.all_eps}
-        for r in rows:
-            if r["source_id"] == self.item.source_id and r["item_id"] in ids:
-                ep = ids[r["item_id"]]
-                finished = r["duration"] and r["position"] >= r["duration"] * 0.94
-                if finished:
-                    i = self.all_eps.index(ep)
-                    if i + 1 < len(self.all_eps):
-                        self._resume_ep = (self.all_eps[i + 1], 0.0)
-                else:
-                    self._resume_ep = (ep, r["position"])
-                break
+        # yalnız bu dizinin bölümleri (eskiden tüm geçmişin son 400 satırı: başka diziler izlenince kayboluyordu)
+        ids = {str(e["id"]): e for e in self.all_eps}
+        prog = self.ctx.store.progress_many(self.item.source_id, "episode", ids)
+        self._progress = prog
+        if prog:
+            last_id = max(prog, key=lambda k: prog[k][2])
+            ep = ids[last_id]
+            pos, dur, _ = prog[last_id]
+            if dur and pos >= dur * 0.94:
+                i = self.all_eps.index(ep)
+                if i + 1 < len(self.all_eps):
+                    self._resume_ep = (self.all_eps[i + 1], 0.0)
+            else:
+                self._resume_ep = (ep, pos)
         if self._resume_ep:
             ep, pos = self._resume_ep
             label = f"S{ep['season']:02d}B{ep['episode']:02d}"
@@ -856,18 +862,25 @@ class SeriesDetails(_DetailsBase):
         self.episodes.clear()
         if not self.item:
             return
-        for e in self._season_eps():
-            prog = self.ctx.store.get_progress((self.item.source_id, "episode", e["id"]))
+        progress = getattr(self, "_progress", None)
+        if progress is None:
+            progress = self.ctx.store.progress_many(self.item.source_id, "episode", [e["id"] for e in self.all_eps])
+        resume_row = 0
+        for n, e in enumerate(self._season_eps()):
+            prog = progress.get(str(e["id"]))
             mark = ""
             if prog and prog[1]:
                 mark = "  ✓" if prog[0] >= prog[1] * 0.94 else f"  ◔ {int(100 * prog[0] / prog[1])}%"
+            if self._resume_ep and self._resume_ep[0] is e:
+                resume_row = n
+                mark += "  ▶ sıradaki" if not self._resume_ep[1] else "  ▶ kaldığın yer"
             dur = f"  · {fmt_dur(e['duration'])}" if e.get("duration") else ""
             title = e.get("title") or ""
             row = QListWidgetItem(f"{e['episode']:>2}. Bölüm   {title}{dur}{mark}")
             row.setToolTip(e.get("plot") or title)
             self.episodes.addItem(row)
         if self.episodes.count():
-            self.episodes.setCurrentRow(0)
+            self.episodes.setCurrentRow(resume_row)          # "Bölümü oynat" kaldığın bölümü açsın
 
     def _play_row(self, row: int) -> None:
         eps = self._season_eps()
@@ -876,6 +889,20 @@ class SeriesDetails(_DetailsBase):
             prog = self.ctx.store.get_progress((self.item.source_id, "episode", ep["id"]))
             start = prog[0] if prog and prog[0] > 60 and (not prog[1] or prog[0] < prog[1] * 0.94) else 0
             self.play_episode.emit(self.item, ep, self.all_eps, start)
+
+    def refresh_progress(self) -> None:
+        """İzledikten sonra ✓ / ◔ işaretleri ve "⏯ SxxByy" güncellensin (sezon seçimi korunur)."""
+        if not self.item or not self.all_eps:
+            return
+        season = self.season.currentData()
+        self._progress = None
+        self._compute_resume()
+        idx = self.season.findData(season)
+        if idx >= 0:
+            self.season.blockSignals(True)
+            self.season.setCurrentIndex(idx)
+            self.season.blockSignals(False)
+        self._fill_episodes()
 
     def _play_resume(self) -> None:
         if self.item and self._resume_ep:

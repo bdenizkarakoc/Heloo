@@ -159,7 +159,7 @@ def test_tv_guide_grid(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     m3u = tmp_path / "k.m3u"
     m3u.write_text("#EXTM3U\n" + "".join(
-        f'#EXTINF:-1 tvg-id="k{i}" tvg-rec="3" group-title="Ulusal",Kanal {i}\nhttp://127.0.0.1:9/k{i}.ts\n'
+        f'#EXTINF:-1 tvg-id="k{i}" tvg-rec="3" group-title="Ulusal",Kanal {i}\nhttp://127.0.0.1:9/live/u/p/{i}.ts\n'
         for i in range(1, 4)), encoding="utf-8")
     store = Store(tmp_path / "t.db")
     sid = store.add_source(name="Test", kind="m3u", url=str(m3u))

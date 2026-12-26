@@ -52,13 +52,18 @@ def ffmpeg_args(ffmpeg: str, url: str, out: Path, headers: dict | None = None, d
     if extra:
         args += ["-headers", "".join(h + "\r\n" for h in extra)]
     if url.lower().startswith(("http://", "https://")):
+        # sunucu bağlantıyı açık tutup veri göndermeyi keserse 15 sn'de hata (yoksa kayıt sonsuza dek "sürer")
+        args += ["-rw_timeout", "15000000"]
         args += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
                  "-reconnect_delay_max", "5"]
     args += ["-i", url, "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-ignore_unknown"]
-    if duration:
-        args += ["-t", f"{float(duration):.0f}"]
+    # elle başlatılan kayıtta da üst sınır: uygulama çökse bile FFmpeg diski doldurana dek çalışmasın
+    args += ["-t", f"{float(duration):.0f}" if duration else str(MAX_MANUAL_SECONDS)]
     args += ["-f", "mpegts", str(out)]
     return args
+
+
+MAX_MANUAL_SECONDS = 12 * 3600
 
 
 @dataclass
@@ -70,6 +75,27 @@ class Recording:
     until: float | None = None
     url: str = ""
     proc: subprocess.Popen | None = field(default=None, repr=False)
+    errlog: object = field(default=None, repr=False)     # FFmpeg hata çıktısı (geçici dosya; boru dolup donmasın)
+
+    def last_error(self) -> str:
+        f = self.errlog
+        if f is None:
+            return ""
+        try:
+            f.flush()
+            f.seek(0)
+            lines = f.read().decode("utf-8", "replace").strip().splitlines()
+            return lines[-1] if lines else ""
+        except Exception:
+            return ""
+
+    def close_log(self) -> None:
+        if self.errlog is not None:
+            try:
+                self.errlog.close()
+            except Exception:
+                pass
+            self.errlog = None
 
     @property
     def running(self) -> bool:
@@ -113,10 +139,16 @@ class Recorder:
             n += 1
         args = ffmpeg_args(self._find_ffmpeg(), url, out, headers, duration, self.user_agent)
         flags = 0x08000000 if sys.platform.startswith("win") else 0   # CREATE_NO_WINDOW
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, creationflags=flags)
+        import tempfile
+        errlog = tempfile.TemporaryFile()        # boru (PIPE) değil: ~4 KB dolunca FFmpeg yazarken donardı
+        try:
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=errlog, creationflags=flags)
+        except Exception:
+            errlog.close()
+            raise
         rec = Recording(id=uuid.uuid4().hex[:10], title=title, path=str(out), started=time.time(),
-                        until=(time.time() + duration) if duration else None, url=url, proc=proc)
+                        until=(time.time() + duration) if duration else None, url=url, proc=proc, errlog=errlog)
         with self._lock:
             self.active[rec.id] = rec
         return rec
@@ -130,6 +162,8 @@ class Recorder:
                 rec.proc.wait(5)
             except subprocess.TimeoutExpired:
                 rec.proc.kill()
+        if rec:
+            rec.close_log()
         return rec
 
     def stop_all(self) -> None:
@@ -139,18 +173,22 @@ class Recorder:
     def reap(self) -> list[tuple[Recording, str]]:
         """Biten kayıtları listeden çıkarır: [(kayıt, hata iletisi ya da "")]."""
         done = []
+        now = time.time()
         with self._lock:
             for rid, rec in list(self.active.items()):
+                if rec.running and rec.until and now > rec.until + 60:
+                    rec.proc.terminate()           # süresi geçti ama FFmpeg takıldı (-t veri gelmezse dolmaz)
+                    try:
+                        rec.proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        rec.proc.kill()
                 if not rec.running:
                     err = ""
                     if rec.proc is not None and rec.proc.returncode not in (0, None):
-                        try:
-                            err = (rec.proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()[-1:]
-                            err = err[0] if err else f"ffmpeg çıkış kodu {rec.proc.returncode}"
-                        except Exception:
-                            err = f"ffmpeg çıkış kodu {rec.proc.returncode}"
+                        err = rec.last_error() or f"ffmpeg çıkış kodu {rec.proc.returncode}"
                         if rec.size() > 0:
                             err = ""       # bir kısmı kaydedildi (sağlayıcı yayını bitirdi): hata sayma
+                    rec.close_log()
                     done.append((rec, err))
                     del self.active[rid]
         return done
