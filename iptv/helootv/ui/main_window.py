@@ -452,6 +452,8 @@ class MainWindow(QMainWindow):
         self.status_stats.setText(self._stats_text(st))
         req = self.current_req
         now = time.time()
+        if req.kind in ("movie", "episode", "file", "url") and st.get("pos"):
+            self._last_st = (req.key, float(st["pos"]), float(st.get("duration") or 0))
         if req.kind in ("movie", "episode", "file", "url") and st.get("pos") and now - self._last_save > 10:
             self._last_save = now
             self.store.save_progress(req.key, req.title, req.logo, st["pos"], st.get("duration") or 0, req.meta)
@@ -496,7 +498,11 @@ class MainWindow(QMainWindow):
             except EngineError as e:
                 QMessageBox.warning(self, APP_NAME, f"Oynatıcı hazır değil.\n\n{e}")
                 return False
+        self._save_current_progress()
+        if not (self.current_req and req.key == self.current_req.key):
+            self._drop_retries = 0
         self.current_req = req
+        self._last_st = None
         self._last_save = time.time()
         self.player.show_loading(req.title, req.subtitle)
         self.player.set_now_playing(req.title, req.subtitle, req.kind == "live", replay=req.kind == "catchup")
@@ -852,13 +858,51 @@ class MainWindow(QMainWindow):
         self.series_page.details_widget.show_item(item)
         self.series_page.select_key(item.key)
 
+    def _save_current_progress(self) -> None:
+        """Film/dizi/dosyada şu anki konumu kaydet (durdurma, başka içeriğe geçme, kapanış): 10 sn'lik
+        aralıklı kaydı beklemeden."""
+        req = self.current_req
+        if not (self.engine and req and req.kind in ("movie", "episode", "file", "url")):
+            return
+        try:
+            st = self.engine.status()
+        except Exception:
+            return
+        if st.get("pos"):
+            self.store.save_progress(req.key, req.title, req.logo, st["pos"], st.get("duration") or 0, req.meta)
+
+    def _ended_early(self, req) -> float | None:
+        """Bağlantı koptuğu için erken biten film/bölüm: kaldığı saniye (yoksa None). mpv kopmayı çoğu kez
+        "dosya sonu" diye bildirir → bitmiş sayılıp sonraki bölüme geçilmesin."""
+        last = getattr(self, "_last_st", None)
+        if req.kind not in ("movie", "episode") or not last or last[0] != req.key:
+            return None
+        _key, pos, dur = last
+        if dur > 0 and pos < dur * 0.94 and dur - pos > 60:
+            return pos
+        return None
+
     def _on_ended(self) -> None:
         req = self.current_req
         if not req:
             return
+        early = self._ended_early(req)
+        if early is not None:
+            self.store.save_progress(req.key, req.title, req.logo, early, self._last_st[2], req.meta)
+            if getattr(self, "_drop_retries", 0) < 3:
+                self._drop_retries = getattr(self, "_drop_retries", 0) + 1
+                self._status(f"Bağlantı koptu — kaldığı yerden yeniden açılıyor ({fmt_clock_secs(early)})…")
+                import dataclasses
+                again = dataclasses.replace(req, start=max(0.0, early - 3))
+                QTimer.singleShot(1500, lambda: self.current_req is req and self._start(again))
+                return
+            self.current_req = None
+            self.player.set_idle("Bağlantı koptu", f"{req.title} — kaldığın yer kaydedildi")
+            self._refresh_progress_views()
+            return
         if req.kind in ("movie", "episode", "file", "url"):
             st_dur = self.engine.status().get("duration") if self.engine else None
-            dur = st_dur or 1
+            dur = st_dur or (self._last_st[2] if getattr(self, "_last_st", None) else 0) or 1
             self.store.save_progress(req.key, req.title, req.logo, dur, dur, req.meta)
         if req.kind == "episode" and self.settings["ui"]["auto_next_episode"] and self._step_episode(1):
             self._status("Sonraki bölüm oynatılıyor…")
@@ -874,6 +918,7 @@ class MainWindow(QMainWindow):
 
     def stop(self) -> None:
         self._loading_timer.stop()
+        self._save_current_progress()
         if self.engine:
             self.engine.stop()
         self.current_req = None
@@ -1153,18 +1198,41 @@ class MainWindow(QMainWindow):
         try:
             import ctypes
             from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            u32.WindowFromPoint.restype = wintypes.HWND           # 64 bit: varsayılan c_int eksi sayı verebilir
+            u32.WindowFromPoint.argtypes = (wintypes.POINT,)
+            u32.GetAncestor.restype = wintypes.HWND
+            u32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
             pt = wintypes.POINT()
-            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
-            hwnd = ctypes.windll.user32.WindowFromPoint(pt)
-            root = ctypes.windll.user32.GetAncestor(hwnd, 2)      # GA_ROOT
-            return int(root) == int(self.winId())
+            u32.GetCursorPos(ctypes.byref(pt))
+            root = u32.GetAncestor(u32.WindowFromPoint(pt), 2)    # GA_ROOT
+            return int(root or 0) == int(self.winId())
+        except Exception:
+            return True
+
+    def _app_foreground(self) -> bool:
+        """Heloo TV şu an öndeki uygulama mı? Başka uygulamada gezerken fare yoklaması (tık, tam ekran çubuğu)
+        Heloo TV'yi etkilemesin diye. Windows dışında Qt'nin etkin pencere bilgisi yeterli → her zaman True."""
+        if os.name != "nt" or self.headless:
+            return True
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            u32.GetForegroundWindow.restype = wintypes.HWND
+            u32.GetAncestor.restype = wintypes.HWND
+            u32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+            fg = u32.GetForegroundWindow()
+            return bool(fg) and int(u32.GetAncestor(fg, 2) or 0) == int(self.winId())      # GA_ROOT
         except Exception:
             return True
 
     def _mouse_poll_tick(self) -> None:
         try:
             import ctypes
-            down = bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)     # VK_LBUTTON
+            u32 = ctypes.windll.user32
+            vk = 0x02 if u32.GetSystemMetrics(23) else 0x01       # sol elini kullanan (tuşlar değiştirilmiş)
+            down = bool(u32.GetAsyncKeyState(vk) & 0x8000)          # birincil fare tuşu
             if self._pip and self._pip_lock is not None:
                 self._pip_keys_poll()
         except Exception:
@@ -1183,7 +1251,10 @@ class MainWindow(QMainWindow):
         local = host.mapFromGlobal(gpos)
         inside = ok and host.rect().contains(local)
         if down:
-            self._mp_press = (now, gpos.x(), gpos.y()) if inside and self._point_is_ours() else None
+            # başka uygulama öndeyken videoya tık yalnız pencereyi öne getirir (durdurmaz/sarmaz);
+            # mini oynatıcı ayrık: oyun öndeyken de tıklanabilir
+            mine = inside and self._point_is_ours() and (self._pip or self._app_foreground())
+            self._mp_press = (now, gpos.x(), gpos.y()) if mine else None
             return
         press, self._mp_press = self._mp_press, None
         if not press or not inside:
@@ -1455,6 +1526,9 @@ class MainWindow(QMainWindow):
         self._fade_anim = anim
 
     def _set_theater(self, on: bool) -> None:
+        if self._pip:                             # mini oynatıcıda: çıkınca uygulanır
+            self._pre_pip["theater"] = bool(on)
+            return
         self._theater = bool(on)
         self.player.btn_theater.setToolTip("Listeleri göster (T)" if on else "Sinema modu: listeleri gizle (T)")
         self._update_layout()
@@ -1462,8 +1536,13 @@ class MainWindow(QMainWindow):
     def _set_fullscreen(self, on: bool) -> None:
         if on == self._fs:
             return
+        if on and self._pip:                      # mini oynatıcıdan tam ekran: önce mini oynatıcıdan çık
+            if self._pip_pinned_msg():
+                return
+            self._set_pip(False)
         self._fs = on
         if on:
+            self._normal_geom = self.saveGeometry()
             self._pre_fs = {"max": self.isMaximized(), "theater": self._theater}
             for w in (self.topbar, self.pages, self.epg_panel, self.player.bar):
                 w.hide()
@@ -1506,6 +1585,9 @@ class MainWindow(QMainWindow):
         last = getattr(self, "_fs_last_pos", None)
         moved = last is not None and (abs(pos.x() - last.x()) + abs(pos.y() - last.y())) > 3
         self._fs_last_pos = pos
+        # başka ekranda / başka uygulamada fare oynarken çubuk açılmasın
+        if not (self.rect().contains(pos) and self._app_foreground() and self._point_is_ours()):
+            near = moved = False
         near = near or moved
         now = time.monotonic()
         if near or QApplication.activePopupWidget() is not None and not bar.isHidden():
@@ -1657,16 +1739,26 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         try:
-            self.settings["ui"]["geometry"] = bytes(self.saveGeometry().toBase64()).decode("ascii")
+            self.settings["ui"]["geometry"] = bytes(self._normal_geometry().toBase64()).decode("ascii")
             save_settings(self.settings, paths.settings_path())
         except OSError as e:
             log.warning("ayarlar kaydedilemedi: %s", e)
+
+    def _normal_geometry(self):
+        """Ana pencerenin olağan yeri/boyutu: mini oynatıcıda ya da tam ekranda kapatılsa bile o hâlinki değil."""
+        if self._pip and self._pre_pip.get("geom") is not None:
+            return self._pre_pip["geom"]
+        if self._fs and getattr(self, "_normal_geom", None) is not None:
+            return self._normal_geom
+        return self.saveGeometry()
 
     def restore_geometry(self) -> None:
         from PySide6.QtCore import QByteArray
         geo = self.settings["ui"].get("geometry")
         if isinstance(geo, str) and geo:
             self.restoreGeometry(QByteArray.fromBase64(geo.encode("ascii")))
+            if self.windowState() & Qt.WindowFullScreen:      # eski kayıtta tam ekran kalmışsa
+                self.setWindowState(self.windowState() & ~Qt.WindowFullScreen)
 
     def _on_gpu(self, gpus: list) -> None:
         self._gpu = gpus[0] if gpus else None
@@ -2321,7 +2413,9 @@ class MainWindow(QMainWindow):
         """Sabitliyken Ctrl+Alt tuşları genel olarak yoklanır (oyun öndeyken de çalışır; tuş oyundan çalınmaz)."""
         import ctypes
         u32 = ctypes.windll.user32
-        mods = (u32.GetAsyncKeyState(0x11) & 0x8000) and (u32.GetAsyncKeyState(0x12) & 0x8000)   # Ctrl + Alt
+        # Ctrl + SOL Alt; AltGr (Türkçe klavyede | @ € ... = Ctrl + SAĞ Alt) yazarken tetiklenmez
+        mods = ((u32.GetAsyncKeyState(0x11) & 0x8000) and (u32.GetAsyncKeyState(0xA4) & 0x8000)
+                and not (u32.GetAsyncKeyState(0xA5) & 0x8000))
         down = {vk for vk in self.PIP_KEYS if mods and u32.GetAsyncKeyState(vk) & 0x8000}
         for vk in down - self._pip_keys_down:
             self._pip_hotkey(self.PIP_KEYS[vk])
@@ -2597,11 +2691,12 @@ class MainWindow(QMainWindow):
         log.info(text)
 
     def closeEvent(self, event) -> None:
-        if self.engine and self.current_req and self.current_req.kind in ("movie", "episode", "file", "url"):
-            st = self.engine.status()
-            if st.get("pos"):
-                self.store.save_progress(self.current_req.key, self.current_req.title, self.current_req.logo,
-                                         st["pos"], st.get("duration") or 0, self.current_req.meta)
+        self._save_current_progress()
+        if hasattr(self, "_stop_ai_subs"):
+            try:
+                self._stop_ai_subs()
+            except Exception:
+                pass
         if self.recorder.active:
             names = ", ".join(r.title for r in self.recorder.active.values())
             if QMessageBox.question(self, APP_NAME, f"Kayıt sürüyor ({names}). Kapatılırsa kayıt durur "

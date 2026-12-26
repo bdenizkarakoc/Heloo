@@ -246,8 +246,13 @@ class MpvEngine:
         self.apply_settings(self.settings)
 
     def shutdown(self) -> None:
-        self._cancel_retry()
-        m, self.mpv = self.mpv, None
+        # kilit altında: yeniden deneme / HLS çözümleme / flash zamanlayıcısı mpv'yi kullanırken yok edilmesin
+        with self._lock:
+            self._cancel_retry()
+            t = getattr(self, "_flash_timer", None)
+            if t is not None:
+                t.cancel()
+            m, self.mpv = self.mpv, None
         if m is not None:
             try:
                 m.terminate()
@@ -341,6 +346,9 @@ class MpvEngine:
             self._cancel_retry()
             self._gen += 1
             self._seek_target = None
+            self._pinned_url = None
+            self._expect_entry = object()   # yeni kanal yüklenene dek eski yayının END_FILE olayı yok sayılır
+            self.linear = False
             self.request = req
             self._retry = 0
             self._user_paused = False
@@ -466,6 +474,10 @@ class MpvEngine:
             t.cancel()
 
     def _schedule_retry(self, delay: float) -> None:
+        with self._lock:
+            self._schedule_retry_locked(delay)
+
+    def _schedule_retry_locked(self, delay: float) -> None:
         gen = self._gen
 
         def run() -> None:
@@ -602,6 +614,11 @@ class MpvEngine:
         return s
 
     def _update_vf(self, force: bool = False) -> None:
+        # arayüz, mpv olay ve günlük iş parçacıklarından çağrılır → kilit (RLock, iç içe güvenli)
+        with self._lock:
+            self._update_vf_locked(force)
+
+    def _update_vf_locked(self, force: bool = False) -> None:
         eff = self._effective_settings()
         plan = opt.vsr_plan(eff, self._vp, self._screen, self.platform, vsr_available=self._vsr_ok,
                             kind=self.request.kind if self.request else None)
@@ -669,8 +686,9 @@ class MpvEngine:
             base = float(pos)
         target = base + float(seconds)
         dur = self._get("duration")
-        if isinstance(dur, (int, float)) and dur > 0:
-            target = min(target, max(0.0, float(dur) - 1.0))
+        if isinstance(dur, (int, float)) and dur > 0 and seconds > 0:
+            # sona çok yaklaşma: dosya anında biter, sonraki bölüme geçilirdi
+            target = min(target, max(base, float(dur) - 5.0))
         target = max(0.0, target)
         self.seek_abs(target, exact=True)
 
@@ -685,7 +703,7 @@ class MpvEngine:
             return float(cur["start"]), float(cur["end"])
         end = self._get("demuxer-cache-time")
         if isinstance(end, (int, float)) and isinstance(pos, (int, float)):
-            return float(pos), float(end)
+            return 0.0, float(end)          # başlangıç bilinmiyor: geri sarmayı engelleme
         return None
 
     def go_live(self) -> None:
@@ -708,6 +726,9 @@ class MpvEngine:
         pad = "\\h" * 6
         data = ("{\\an%d\\fs%d\\b1\\bord2\\shad1\\4a&H80&\\1c&HFFFFFF&\\3c&H000000&\\1a&H18&}" % (an, size)
                 + (pad if where == "left" else "") + text + (pad if where == "right" else ""))
+        t = getattr(self, "_flash_timer", None)
+        if t is not None:
+            t.cancel()                     # eski silme zamanlayıcısı yeni simgeyi hemen silmesin
         try:
             if self.mpv is None:
                 return
@@ -715,9 +736,6 @@ class MpvEngine:
         except Exception:
             self.show_text(text, ms)       # eski mpv: düz ekran yazısı
             return
-        t = getattr(self, "_flash_timer", None)
-        if t is not None:
-            t.cancel()
 
         def clear() -> None:
             try:
@@ -756,7 +774,9 @@ class MpvEngine:
         if self.linear:
             rng = self.cached_range()
             if rng:
-                lo, hi = rng[0], max(rng[0], rng[1] - 1.5)
+                pos = self._get("time-pos")
+                here = float(pos) if isinstance(pos, (int, float)) else rng[0]
+                lo, hi = rng[0], max(min(max(here, rng[0]), rng[1]), rng[1] - 1.5)
                 clamped = min(max(target, lo), hi)
                 if abs(clamped - target) > 1.0:
                     self._emit("seek-clamped", {"wanted": target, "got": clamped, "start": lo, "end": rng[1]})
@@ -865,9 +885,10 @@ class MpvEngine:
             # video-params geldiğinde ilk kare henüz çözülmemiş olabilir: geçmeli bilgisini bir kez daha yokla
             self._il_checked = True
             fi = self._get("video-frame-info")
-            if isinstance(fi, dict) and fi.get("interlaced"):
+            vp = self._vp                  # olay iş parçacığı arada None yapabilir
+            if isinstance(fi, dict) and fi.get("interlaced") and vp is not None:
                 self._interlaced = True
-                self._vp = dict(self._vp, interlaced=True)
+                self._vp = dict(vp, interlaced=True)
                 self._update_vf()
         if self.request.kind in ("live", "catchup"):
             self._watchdog(st)
@@ -918,6 +939,10 @@ class MpvEngine:
             self._wd_data_at = 0.0
             why = "görüntü dondu" if frozen else "sağlayıcı yayını kesti"
             log.warning("canlı yayın takıldı (%s) → yeniden açılıyor (%d)", why, self.reloads)
+            req = self.request
+            if req is not None and req.kind != "live" and isinstance(pos, (int, float)) and pos > 5:
+                # geri izleme: baştan değil kaldığı yerden yeniden aç
+                self.request = dataclasses.replace(req, start=max(0.0, float(pos) - 2))
             self._emit("reconnecting", {"attempt": 1, "max": 1, "delay": 0, "error": f"Yayın takıldı ({why})"})
             self.show_text("Yayın takıldı — yeniden açılıyor…", 2000)
             self._schedule_retry(0.05)

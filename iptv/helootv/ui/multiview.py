@@ -181,8 +181,14 @@ class MultiViewWindow(QDialog):
     def cursor_pos():
         return QCursor.pos()
 
+    def _mouse_is_ours(self) -> bool:
+        from .player_panel import _cursor_over
+        return _cursor_over(self)
+
     def _follow_mouse(self) -> None:
         if not (self.settings.get("controls") or {}).get("mv_audio_hover", True) or not self.isVisible():
+            return
+        if not self._mouse_is_ours():          # başka uygulama hücrelerin üstündeyken ses değişmesin
             return
         pos = self.cursor_pos()
         for c in self.cells[:self.count]:

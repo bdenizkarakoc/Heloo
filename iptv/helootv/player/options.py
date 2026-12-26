@@ -30,7 +30,7 @@ LATENCY_MODES: dict[str, dict] = {
                 "düzelince fark edilmeden (%4 hız) yeniden canlıya yaklaşır. Kanalları ayrı ayrı hatırlar.",
         "audio-buffer": "0.1", "cache-pause": "yes", "cache-pause-wait": "1", "cache-pause-initial": "no",
         "probe-info": "nostreams", "analyzeduration": "1", "nobuffer": False, "latency-hacks": "no",
-        "hls-start": -2, "stream-buffer-size": "128KiB", "curl-buffer-size": "2MiB", "chase": (1.0, 2.5),
+        "hls-start": -2, "stream-buffer-size": "128KiB", "chase": (1.0, 2.5),
         "adaptive": True,
     },
     "ultra": {
@@ -38,28 +38,28 @@ LATENCY_MODES: dict[str, dict] = {
         "desc": "En hızlı kanal açılışı, en az tampon. Kablolu ve çok iyi internet ister; dalgalanırsa takılabilir.",
         "audio-buffer": "0.05", "cache-pause": "yes", "cache-pause-wait": "0.5", "cache-pause-initial": "no",
         "probe-info": "nostreams", "analyzeduration": "0.5", "nobuffer": True, "latency-hacks": "yes",
-        "hls-start": -2, "stream-buffer-size": "64KiB", "curl-buffer-size": "1MiB", "chase": (1.0, 3.0),
+        "hls-start": -2, "stream-buffer-size": "64KiB", "chase": (1.0, 3.0),
     },
     "low": {
         "label": "Düşük gecikme",
         "desc": "Canlıya yakın: ~1,5 sn tampon, takılma olursa tamponu kendiliğinden büyütür. İyi internet ister.",
         "audio-buffer": "0.1", "cache-pause": "yes", "cache-pause-wait": "1", "cache-pause-initial": "no",
         "probe-info": "nostreams", "analyzeduration": "1", "nobuffer": False, "latency-hacks": "no",
-        "hls-start": -3, "stream-buffer-size": "128KiB", "curl-buffer-size": "2MiB", "chase": (1.5, 5.0),
+        "hls-start": -3, "stream-buffer-size": "128KiB", "chase": (1.5, 5.0),
     },
     "balanced": {
         "label": "Dengeli",
         "desc": "TiviMate/Smarters gibi ~3 sn tampon: kanal hızlı açılır, dalgalanmada donmaz.",
         "audio-buffer": "0.2", "cache-pause": "yes", "cache-pause-wait": "3", "cache-pause-initial": "no",
         "probe-info": "auto", "analyzeduration": "1", "nobuffer": False, "latency-hacks": "no",
-        "hls-start": -3, "stream-buffer-size": "128KiB", "curl-buffer-size": "4MiB", "chase": (3.0, 9.0),
+        "hls-start": -3, "stream-buffer-size": "128KiB", "chase": (3.0, 9.0),
     },
     "stable": {
         "label": "Kararlı (zayıf internet)",
         "desc": "Açılışta 3 sn tampon doldurur; zayıf ya da kablosuz bağlantıda en az takılma.",
         "audio-buffer": "0.25", "cache-pause": "yes", "cache-pause-wait": "3", "cache-pause-initial": "yes",
         "probe-info": "auto", "analyzeduration": "3", "nobuffer": False, "latency-hacks": "no",
-        "hls-start": -3, "stream-buffer-size": "128KiB", "curl-buffer-size": "4MiB", "chase": (6.0, 18.0),
+        "hls-start": -3, "stream-buffer-size": "128KiB", "chase": (6.0, 18.0),
     },
 }
 
@@ -216,7 +216,7 @@ def play_options(settings: dict, kind: str, url: str, headers: dict | None = Non
         "cache": "yes",
         "demuxer-seekable-cache": "yes",  # canlıda duraklat/geri sar (tampon içinde)
     }
-    if kind in ("live", "catchup") and url.lower().startswith(("http://", "https://")):
+    if kind in ("live", "catchup", "movie", "episode") and url.lower().startswith(("http://", "https://")):
         # bağlantı koparsa FFmpeg hemen yeniden bağlanır (oynatıcı 15 sn beklemez, akış kaldığı yerden sürer)
         o["stream-lavf-o"] = LAVF_RECONNECT
     if kind == "live":
@@ -240,7 +240,6 @@ def play_options(settings: dict, kind: str, url: str, headers: dict | None = Non
             "demuxer-lavf-o": ",".join(lavf),
             "video-latency-hacks": m["latency-hacks"],
             "stream-buffer-size": m["stream-buffer-size"],
-            "curl-buffer-size": m["curl-buffer-size"],
             "video-sync": "audio",
             "interpolation": "no",
             "network-timeout": str(net["timeout"]),
@@ -264,7 +263,7 @@ def play_options(settings: dict, kind: str, url: str, headers: dict | None = Non
             "demuxer-lavf-o": "",
             "video-latency-hacks": "no",
             "stream-buffer-size": "128KiB",
-            "curl-buffer-size": "4MiB",
+           
             "video-sync": "display-resample" if smooth else "audio",
             "interpolation": "yes" if smooth else "no",
             "tscale": "oversample",
@@ -367,7 +366,7 @@ def cli_args(opts: dict) -> list[str]:
     args = []
     for k, val in opts.items():
         if isinstance(k, tuple):
-            k = k[0]
+            k = k[-1]                    # harici mpv.exe sürümü bilinmez: en eski (en uyumlu) ad
         if isinstance(val, Choices):
             args.append(f"--{k}={val[0]}")
         elif isinstance(val, (list, tuple)):
@@ -412,9 +411,10 @@ def denoise_strength(settings: dict, vp: dict | None) -> str | None:
     d = settings.get("picture", {}).get("denoise", "auto")
     if d == "off":
         return None
-    if d != "auto":
-        return DENOISE[d]
     h = int((vp or {}).get("h") or 0)
+    if d != "auto":
+        # hafif/orta işlemci filtresi 1080p50'de kare atlatır → HD'de yalnız "güçlü" (karıncalı yayın) uygulanır
+        return DENOISE[d] if (d == "strong" or not h or h <= 720) else None
     if not h:
         return None
     return DENOISE["medium"] if h <= 576 else DENOISE["light"] if h <= 720 else None
@@ -492,7 +492,7 @@ def click_zone(x: float | None, width: float | None, kind: str | None, action: s
     zones: sol üçte bir geri, sağ üçte bir ileri, orta duraklat/sürdür (fotoğrafta sarma yok)."""
     if action == "none" or kind is None:
         return "none"
-    if action == "pause" or kind == "image" or not x or not width or width <= 0:
+    if action == "pause" or kind == "image" or x is None or not width or width <= 0:
         return "none" if kind == "image" else "pause"
     f = float(x) / float(width)
     if f < 1 / 3:

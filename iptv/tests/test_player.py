@@ -327,7 +327,8 @@ def test_live_reconnect_options():
     live = opt.play_options(S(), "live", "http://x/live/u/p/1.ts")
     assert "reconnect_streamed=1" in live["stream-lavf-o"] and "reconnect_on_network_error=1" in live["stream-lavf-o"]
     assert "stream-lavf-o" not in opt.play_options(S(), "live", "udp://239.0.0.1:1234")
-    assert "stream-lavf-o" not in opt.play_options(S(), "movie", "http://x/movie/1.mkv")
+    assert "reconnect=1" in opt.play_options(S(), "movie", "http://x/movie/1.mkv")["stream-lavf-o"]   # film de kopunca
+    assert "stream-lavf-o" not in opt.play_options(S(), "movie", "C:/film.mkv")
     bal = opt.play_options(S(latency__mode="balanced"), "live", "http://x/1.ts")
     assert bal["cache-pause-wait"] == "3" and bal["demuxer-lavf-o"] == ""   # Dengeli: nobuffer yok
 

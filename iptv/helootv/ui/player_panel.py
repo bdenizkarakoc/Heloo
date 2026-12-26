@@ -41,6 +41,28 @@ def key_action(key: int, text: str, mods=Qt.NoModifier) -> tuple[str, list] | No
     return None
 
 
+def _cursor_over(widget) -> bool:
+    """Windows: imlecin altındaki pencere bu parçanın üst penceresi mi? (Başka uygulama üstüne gelmişse `underMouse`
+    eski kalabilir → imleç başka uygulamada gizlenmesin, ses hücresi değişmesin.) Diğer sistemlerde True."""
+    import os
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.windll.user32
+        u32.WindowFromPoint.restype = wintypes.HWND
+        u32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        u32.GetAncestor.restype = wintypes.HWND
+        u32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        pt = wintypes.POINT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        root = u32.GetAncestor(u32.WindowFromPoint(pt), 2)       # GA_ROOT
+        return int(root or 0) == int(widget.window().winId())
+    except Exception:
+        return True
+
+
 class MpvHost(QWidget):
     """mpv'nin `wid` ile içine çizdiği yerel (native) pencere. Asla başka üst öğeye taşınmaz.
 
@@ -77,7 +99,7 @@ class MpvHost(QWidget):
 
     # ---------------------------------------------------------------- fare / klavye
     def _hide_cursor(self) -> None:
-        if self.autohide and self.underMouse():
+        if self.autohide and self.underMouse() and _cursor_over(self):
             self.setCursor(Qt.BlankCursor)
 
     def _show_cursor(self) -> None:
