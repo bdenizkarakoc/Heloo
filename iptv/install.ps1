@@ -1,5 +1,5 @@
 # Heloo TV kurulumu (Windows 10/11):
-#   1) Python 3.10+ bulur (yoksa winget ile kurmayi onerir)
+#   1) Python 3.10+ bulur (yoksa winget, olmazsa python.org kurulum dosyasi ile kurar)
 #   2) .venv sanal ortamini olusturur, PySide6 + python-mpv kurar
 #   3) GitHub'dan en guncel mpv'yi indirir (libmpv-2.dll + mpv.exe; zhongfly/mpv-winbuild, RTX VSR/HDR destekli)
 #   4) Masaustu ve Baslat menusu kisayolu olusturur
@@ -45,11 +45,28 @@ Say "Python araniyor..."
 $py = Find-Python
 if (-not $py) {
   Warn "Python 3.10 veya ustu bulunamadi."
-  if (Get-Command winget -ErrorAction SilentlyContinue) {
-    $ans = Read-Host "winget ile Python 3.12 kurulsun mu? (E/H)"
-    if ($ans -match '^[EeYy]') {
-      winget install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements
+  $ans = Read-Host "Python 3.12 kurulsun mu? (E/H)"
+  if ($ans -match '^[EeYy]') {
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+      # --source winget: Microsoft Store kaynagi sertifika hatasi (0x8a15005e) verse de kurulum surer
+      try {
+        winget install -e --id Python.Python.3.12 --source winget --scope user --accept-package-agreements --accept-source-agreements
+      } catch { Warn "winget ile kurulamadi." }
       $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+      $py = Find-Python
+    }
+    if (-not $py) {
+      # winget yoksa ya da calismadiysa: python.org'dan resmi kurulum dosyasi (sessiz, yalniz bu kullaniciya, PATH'e ekli)
+      Say "Python python.org'dan indiriliyor..."
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+      $setup = Join-Path $env:TEMP "python-3.12.8-setup.exe"
+      Invoke-WebRequest "https://www.python.org/ftp/python/3.12.8/python-3.12.8-$arch.exe" -OutFile $setup -UseBasicParsing
+      $p = Start-Process $setup -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1 Include_test=0" -Wait -PassThru
+      if ($p.ExitCode -ne 0) { Warn ("Python kurulum kodu: " + $p.ExitCode) }
+      $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+      $local = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312"
+      if (Test-Path $local) { $env:Path = "$local;$local\Scripts;" + $env:Path }
       $py = Find-Python
     }
   }
