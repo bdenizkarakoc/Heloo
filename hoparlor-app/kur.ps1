@@ -49,7 +49,7 @@ $bytes = [IO.File]::ReadAllBytes($tmp)
 if ($bytes.Length -lt 2000 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB) { Remove-Item $tmp -Force; throw "Indirilen dosya bozuk gorunuyor, tekrar dene." }
 Move-Item $tmp $App -Force
 Unblock-File $App
-try { Invoke-WebRequest -UseBasicParsing -Uri "$Raw/kur.ps1?v=$Bust" -OutFile (Join-Path $Dir "kur.ps1"); Unblock-File (Join-Path $Dir "kur.ps1") } catch { }
+foreach ($extra in "kur.ps1", "tamir.ps1") { try { Invoke-WebRequest -UseBasicParsing -Uri "$Raw/$($extra)?v=$Bust" -OutFile (Join-Path $Dir $extra); Unblock-File (Join-Path $Dir $extra) } catch { } }
 Ok $App
 
 Step "Kisayollar"
@@ -100,5 +100,6 @@ if (ApoInstalled) {
 Write-Host ""
 Write-Host "Hazir! Masaustundeki '$Name' kisayoluyla ac (izin sorusuna Evet de)." -ForegroundColor Green
 if (-not $Acma) { Start-Process $ps -WindowStyle Minimized -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$App`"") }
+Write-Host "Ses gelmezse onarim: powershell -ExecutionPolicy Bypass -File `"$Dir\tamir.ps1`""
 Write-Host "Acilmazsa: $env:APPDATA\HelooHoparlor\hata.log dosyasina bak ya da su komutla hatayi gor:"
 Write-Host "  powershell -NoProfile -ExecutionPolicy Bypass -File `"$App`" -NoElevate"

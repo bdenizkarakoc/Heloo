@@ -55,3 +55,13 @@ Güncellemek için aynı satırı yeniden çalıştır. Kaldırmak için:
 | `kur.ps1` | İndirme/kurulum/kaldırma (yalnız ASCII; `irm … \| iex` ile güvenli). |
 | Ayarlar | `%APPDATA%\HelooHoparlor\ayarlar.json` |
 | Equalizer APO dosyası | `<EqualizerAPO>\config\heloo-hoparlor.txt` (`config.txt` içinde `Include: heloo-hoparlor.txt`) |
+
+## Ses gelmiyorsa
+
+PowerShell'e yapıştır:
+
+```powershell
+irm "https://raw.githubusercontent.com/bdenizkarakoc/Heloo/claude/dazzling-fermi-49dzwq/hoparlor-app/tamir.ps1?v=$(Get-Random)" | iex
+```
+
+Ses hizmetlerini başlatır, Equalizer APO'nun hangi çıkışta açık olduğunu gösterir, `config.txt`'yi onarır, istersen ekolayzırı geçici kapatıp düz ses dener ve raporu panoya kopyalar.

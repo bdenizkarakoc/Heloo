@@ -80,3 +80,13 @@ def test_hoparlor_degerleri_ps1_python_ile_ayni():
     for lim, val in rules:
         assert h.rms_max(float(lim) - 0.5) == float(val), (lim, val)
     assert h.rms_max(150) == 10 and "Show-Spec" in text and "Get-Limits $sp" in text
+
+
+def test_tamir_ascii_ve_ayar_dosyasiyla_uyumlu():
+    """Ses onarım betiği: irm | iex ile bozulmasın diye yalnız ASCII; aynı Include satırını kullanır."""
+    text = (APP / "tamir.ps1").read_text(encoding="utf-8")
+    app = (APP / "HoparlorSesAyari.ps1").read_text(encoding="utf-8-sig")
+    assert text.isascii()
+    assert '$Include = "Include: heloo-hoparlor.txt"' in text and "heloo-hoparlor.txt" in app
+    assert "Start-Process powershell -Verb RunAs" in text and "Set-Clipboard" in text
+    assert '"kur.ps1", "tamir.ps1"' in (APP / "kur.ps1").read_text(encoding="utf-8")
