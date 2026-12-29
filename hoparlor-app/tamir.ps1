@@ -65,7 +65,9 @@ foreach ($k in (Get-ChildItem $Mm -ErrorAction SilentlyContinue)) {
     $name = "$($p.'{a45c254e-df1c-4efd-8020-67d146a850e0},2') ($($p.'{b3f8fa53-0004-438e-9003-51a46e139bfc},6'))"
     $apo = $false
     $fx = Get-ItemProperty (Join-Path $k.PSPath "FxProperties") -ErrorAction SilentlyContinue
-    if ($fx) { foreach ($v in $fx.PSObject.Properties) { if ([string]$v.Value -eq $ApoClsid) { $apo = $true } } }
+    # Windows 11'de degerler cok satirli (REG_MULTI_SZ) olabilir: icinde geciyor mu diye bak
+    if ($fx) { foreach ($v in $fx.PSObject.Properties) { if ((@($v.Value) -join ' ') -match [regex]::Escape($ApoClsid)) { $apo = $true } } }
+    if (Test-Path "HKLM:\SOFTWARE\EqualizerAPO\Child APOs\$($k.PSChildName)") { $apo = $true }
     $Outs += [pscustomobject]@{ Ad = $name; Guid = $k.PSChildName; Apo = $apo }
   } catch { }
 }
@@ -134,6 +136,7 @@ if ($Cfg) {
       [IO.File]::WriteAllText($Main, $text.Replace($Include, $Off), (New-Object Text.UTF8Encoding $false))
       Info "Ekolayzir gecici olarak kapatildi; bir sarki/video cal."
       if (Ask "Simdi ses geliyor mu?") {
+        if (-not @($Outs | Where-Object { $_.Apo }).Count) { Info "(APO hicbir cikista gorunmuyor; ses baska nedenle de gelmis olabilir.)" }
         Bad "Sorun ayarlarda: programi ac, 'Sifirla'ya bas, 'Ses seviyesi'ni 0 yap. Ekolayzir kapali birakildi."
         Info "Tekrar acmak icin: bu komutu -Geri ile calistir ya da programda bir ayara dokun."
       } else {
